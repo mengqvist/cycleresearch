@@ -3,10 +3,11 @@ set -euo pipefail
 
 IMAGE_NAME="cycleresearch-claude"
 CONFIG_VOLUME="cycleresearch-claude-config"
+CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.340}"
 MODE="${1:-run}"
 
-echo "Building Docker image..."
-docker build -f Dockerfile.claude -t "$IMAGE_NAME" .
+echo "Building Claude Code image (${CLAUDE_VERSION})..."
+docker build -f Dockerfile.claude --build-arg "CLAUDE_VERSION=$CLAUDE_VERSION" -t "$IMAGE_NAME" .
 
 docker volume create "$CONFIG_VOLUME" >/dev/null
 
@@ -39,8 +40,12 @@ case "$MODE" in
     run_container 'exec bash'
     ;;
 
+  version)
+    run_container 'exec claude --version'
+    ;;
+
   *)
-    echo "Usage: ./run_claude_linux.sh [login|run|shell]"
+    echo "Usage: ./run_claude_linux.sh [login|run|shell|version]"
     exit 1
     ;;
 esac

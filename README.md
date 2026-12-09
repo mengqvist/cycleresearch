@@ -228,6 +228,21 @@ The Codex launcher builds from `Dockerfile.codex`, mounts the current repository
 
 ---
 
+## Update the Claude Code or Codex CLI version
+
+**Edit the version in your Bash launcher, then launch as usual.** Open the script for your agent and platform, replace the number after `:-` with the release you want, and save it.
+
+| Agent | Line to edit | Linux launcher | macOS launcher |
+|---|---|---|---|
+| Claude Code | `CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.340}"` | `run_claude_linux.sh` | `run_claude_mac.sh` |
+| Codex | `CODEX_VERSION="${CODEX_VERSION:-0.175.0}"` | `run_codex_linux.sh` | `run_codex_mac.sh` |
+
+Your next normal run rebuilds the Docker image with the new release and starts your session. For example, after editing `run_claude_linux.sh`, run `./run_claude_linux.sh run` as usual. If you set `NO_BUILD=1` for Codex on Linux, run `unset NO_BUILD` first so the launcher can rebuild.
+
+**Optional one-run override.** If you need a different release for a single session, prefix the launch command with the version variable, for example `CLAUDE_VERSION=2.1.89 ./run_claude_linux.sh run`. Codex accepts `CODEX_VERSION` the same way. The next ordinary run uses the version saved in the script.
+
+---
+
 ## Quickstart
 
 ### Claude Code on Linux

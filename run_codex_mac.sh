@@ -8,7 +8,7 @@ MODE="${1:-run}"
 
 NPM_PREFIX="/home/agent/.codex/npm-global"
 NPM_CACHE="/home/agent/.codex/npm-cache"
-CONTAINER_PATH="${NPM_PREFIX}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CONTAINER_PATH="/usr/local/sbin:/usr/local/bin:${NPM_PREFIX}/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 build_image() {
   echo "Building Docker image..."

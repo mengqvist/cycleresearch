@@ -183,7 +183,7 @@ Usage: $0 [login|login-browser|status|doctor|version|run|safe|exec|exec-safe|she
   shell         Open a shell in the hardened container.
 
 Environment overrides:
-  CODEX_VERSION=0.144.6   Codex npm version to build.
+  CODEX_VERSION           Exact Codex CLI version to build (current: $CODEX_VERSION).
   CODEX_MODEL=...         Optional model override.
   CODEX_REASONING_EFFORT=high|xhigh
   CODEX_SEARCH=1          Enable Codex's native web-search tool.

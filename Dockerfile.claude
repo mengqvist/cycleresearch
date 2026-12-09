@@ -22,13 +22,14 @@ RUN useradd -m -s /bin/bash claude \
 USER claude
 WORKDIR /workspace
 
-# 3. Cache buster to force updates when needed
-ARG CLAUDE_UPDATE_DATE=2026-09-25
-
-# 4. Install Claude directly into the claude user's home directory
-RUN curl -fsSL https://claude.ai/install.sh | bash
-
-# 5. Add the local bin folder to the environment PATH so the system can find it
+# Install the requested CLI release and keep it pinned during sessions.
+ARG CLAUDE_VERSION
 ENV PATH="/home/claude/.local/bin:${PATH}"
+RUN : "${CLAUDE_VERSION:?Pass the pinned release with --build-arg CLAUDE_VERSION}" \
+    && curl -fsSL https://claude.ai/install.sh -o /tmp/install-claude.sh \
+    && bash /tmp/install-claude.sh "${CLAUDE_VERSION}" \
+    && test "$(claude --version | cut -d ' ' -f1)" = "${CLAUDE_VERSION}" \
+    && rm /tmp/install-claude.sh
+ENV DISABLE_AUTOUPDATER=1
 
 CMD ["/bin/bash"]
