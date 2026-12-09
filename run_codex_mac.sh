@@ -3,7 +3,7 @@ set -euo pipefail
 
 IMAGE_NAME="${IMAGE_NAME:-cycleresearch-codex}"
 CONFIG_VOLUME="${CONFIG_VOLUME:-cycleresearch-codex-config}"
-CODEX_VERSION="${CODEX_VERSION:-0.144.6}"
+CODEX_VERSION="${CODEX_VERSION:-0.175.0}"
 MODE="${1:-run}"
 
 NPM_PREFIX="/home/agent/.codex/npm-global"

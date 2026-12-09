@@ -7,7 +7,7 @@ DOCKERFILE="${DOCKERFILE:-$SCRIPT_DIR/Dockerfile.codex}"
 IMAGE_NAME="${IMAGE_NAME:-cycleresearch-codex}"
 CONFIG_VOLUME="${CONFIG_VOLUME:-cycleresearch-codex-home}"
 CACHE_VOLUME="${CACHE_VOLUME:-cycleresearch-codex-cache}"
-CODEX_VERSION="${CODEX_VERSION:-0.144.6}"
+CODEX_VERSION="${CODEX_VERSION:-0.175.0}"
 MODE="${1:-run}"
 shift || true
 
