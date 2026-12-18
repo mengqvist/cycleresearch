@@ -58,8 +58,17 @@ def recover(root):
     entries = json.loads(journal.read_text())
     for relative, before, content in entries:
         path = stored(root, relative)
-        data = content.encode()
         current = checksum(path)
+        if content is None:  # a deletion
+            if current is None:
+                continue
+            if current != before:
+                raise ValueError(f"pending handoff conflicts with a manual edit to {relative}; "
+                                 "save the edit and restore the pre-update file before retrying")
+            path.unlink()
+            sync_dir(path.parent)
+            continue
+        data = content.encode()
         if current == digest(data):
             continue
         if current != before:
@@ -74,7 +83,10 @@ def commit(root, writes):
     entries = []
     for relative, content in writes.items():
         before = checksum(stored(root, relative))
-        if before != digest(content.encode()):
+        if content is None:
+            if before is not None:
+                entries.append([relative, before, None])
+        elif before != digest(content.encode()):
             entries.append([relative, before, content])
     replace(root / '.handoff/journal.json', json.dumps(entries).encode())
     recover(root)

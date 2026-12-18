@@ -20,6 +20,7 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import os
@@ -210,11 +211,41 @@ def has_content(body: str) -> bool:
     }
 
 
+CYCLES = ".handoff/cycles.json"
+WRITTEN = ".handoff/written"
+
+
 def current_cycle(map_path: Path) -> int | None:
+    """Cycles used. The node tool keeps the count; the map line is only a copy of it."""
+    counter = map_path.parent / CYCLES
+    if counter.exists():
+        return json.loads(counter.read_text(encoding="utf-8"))["used"]
     if not map_path.exists():
         return None
     m = re.search(r"(\d+)\s+of\s+(\d+)\s+cycles", map_path.read_text(encoding="utf-8"))
     return int(m.group(1)) if m else None
+
+
+def outside_edits(root: Path) -> list[tuple[str, str]]:
+    """Node files that differ from the node tool's last write of them.
+
+    The tool keeps a copy of every node file it writes under .handoff/written/.
+    Before the tool has run in an investigation there is nothing to compare.
+    """
+    written = root / WRITTEN
+    if not written.is_dir():
+        return []
+    ours = {p.stem: p for p in written.glob("N*.md")}
+    theirs = {p.stem: p for p in (root / "nodes").glob("N*.md")}
+    found = []
+    for nid in sorted(ours.keys() | theirs.keys()):
+        if nid not in theirs:
+            found.append((nid, "deleted outside the node tool"))
+        elif nid not in ours:
+            found.append((nid, "created outside the node tool"))
+        elif theirs[nid].read_bytes() != ours[nid].read_bytes():
+            found.append((nid, "changed outside the node tool"))
+    return found
 
 
 def premise_problems(node: Node, nodes: dict[str, Node]) -> list[tuple[bool, str]]:
@@ -487,6 +518,13 @@ def run(args: argparse.Namespace) -> int:
     nodes = {p.stem: parse_node(p, lint) for p in paths}
     cycle = args.cycle if args.cycle is not None else current_cycle(root / "map.md")
     check(nodes, lint, cycle)
+    claims_path = root / ".handoff/claims.json"
+    claims = json.loads(claims_path.read_text(encoding="utf-8")) if claims_path.exists() else {}
+    for nid, message in outside_edits(root):
+        if nid in claims:  # the claimant's own business until it finishes
+            lint.warn(nid, f"{message}; its claimant should run node restore {nid}")
+        else:
+            lint.error(nid, f"{message}; run node restore")
 
     map_path = root / "map.md"
     map_text = map_path.read_text(encoding="utf-8") if map_path.exists() else "# Map\n"

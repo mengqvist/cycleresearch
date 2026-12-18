@@ -73,6 +73,15 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(all(r.returncode == 0 for r in results), [r.stderr for r in results])
         self.assertEqual(sorted(r.stdout.strip() for r in results), [f'N{i:03d}' for i in range(11, 17)])
 
+    def test_new_can_claim_the_node_it_creates(self):
+        nid, token = self.new('--parent', 'root', '--claim', 'claude-abc123').split()
+        self.assertEqual(nid, 'N006')
+        self.assertIn('Status: IN_FLIGHT', (self.root/'nodes/N006.md').read_text())
+        self.assertIn('N006 is claimed', self.run_cli('set', 'N006', '--status', 'RETIRED', '--reason', 'x', ok=False))
+        self.assertIn('N006@2 RESOLVED (cycle 1)', self.run_cli('finish', 'N006', '--claim', token, '--draft',
+                                                            self.draft('r.md', 'Answered.')))
+        self.assertIn('leave out --status', self.new('--parent', 'root', '--claim', 'x', '--status', 'WAITING', ok=False))
+
     def test_new_refuses_headers_bad_parents_stale_pins_and_incomplete_bodies(self):
         self.assertIn('body only', self.new('--parent', 'root', ok=False, body='# N006 — Mine\nStatus: READY\n'))
         self.assertIn('does not exist', self.new('--parent', 'N999', ok=False))
@@ -122,6 +131,57 @@ class HandoffTests(unittest.TestCase):
         self.assertIn('Premises:\n  N001', out)
         self.assertIn('Consumers:\n  N004', out)
 
+    def test_outside_edits_block_changes_until_restored(self):
+        self.run_cli('related', 'N001')  # the tool's first run takes the existing nodes as its own
+        n2 = self.root/'nodes/N002.md'
+        n2.write_text(n2.read_text().replace('Status: READY', 'Status: RESOLVED') + 'Edited by hand.\n')
+        (self.root/'nodes/N004.md').unlink()
+        self.draft('nodes/N006.md', node('N006'))
+        refused = self.claim_refused('N005')
+        for line in ('N002 was changed outside', 'N004 was deleted outside', 'N006 was created outside', 'node restore'):
+            self.assertIn(line, refused)
+        self.assertIn('node restore', self.run_cli('new', '--title', 'x', '--parent', 'root', '--draft', n2, ok=False))
+        self.assertIn('ERROR N002: changed outside', subprocess.run([sys.executable, TOOL, '--root', self.root, '--check'],
+                                                                 capture_output=True, text=True).stdout)
+        p = subprocess.run([CLI, '--root', self.root, 'show', 'N001'], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0)  # reading still works, with a warning
+        self.assertIn('Warning: N002 was changed outside', p.stderr)
+        out = self.run_cli('restore')
+        self.assertIn('N006: was not created by the tool; moved to .handoff/outside/N006.1.md', out)
+        restored = n2.read_text()
+        self.assertIn('Status: READY', restored)
+        self.assertNotIn('Edited by hand.', restored)
+        self.assertIn('Edited by hand.', (self.root/'.handoff/outside/N002.1.md').read_text())
+        self.assertIn('deleted outside the node tool and has been restored', (self.root/'nodes/N004.md').read_text())
+        self.assertFalse((self.root/'nodes/N006.md').exists())
+        self.claim('N005')
+        self.assertEqual(self.new('--parent', 'root'), 'N006')  # a moved-out node's ID was never issued
+
+    def claim_refused(self, nid):
+        return self.run_cli('claim', nid, '--owner', 'tester', ok=False)
+
+    def test_tool_keeps_the_cycle_count_when_the_map_is_overwritten(self):
+        stale = (self.root/'map.md').read_text()
+        token = self.claim('N005')
+        self.run_cli('finish', 'N005', '--claim', token, '--draft', self.draft('r.md', 'Done.'))
+        (self.root/'map.md').write_text(stale)  # an agent saves an old copy of the map
+        self.run_cli('set', 'N003', '--status', 'BLOCKED', '--reason', 'Awaiting data.')
+        self.assertIn('1 of 500 cycles used', (self.root/'map.md').read_text())
+        token = self.claim('N002')
+        self.assertIn('(cycle 2)', self.run_cli('finish', 'N002', '--claim', token, '--draft', self.draft('r.md', 'Done.')))
+
+    def test_finish_takes_a_body_draft_like_new(self):
+        token = self.claim('N005')
+        body = self.BODY + '\n## Result\nThe claim holds.\n'
+        self.run_cli('finish', 'N005', '--claim', token, '--draft', self.draft('body.md', body))
+        text = (self.root/'nodes/N005.md').read_text()
+        self.assertTrue(text.startswith('# N005 — A bounded question\nStatus: RESOLVED\nRevision: 2\n'))
+        self.assertIn('Check one claim.', text)
+        self.assertIn('The claim holds.', text)
+        token = self.claim('N002')
+        self.assertIn('start with one', self.run_cli('finish', 'N002', '--claim', token, '--draft',
+                                                     self.draft('mixed.md', 'Prose.\n\n## Result\nX.\n'), ok=False))
+
     def test_process_race_takeover_and_fenced_token(self):
         def compete(i):
             return subprocess.run([CLI, '--root', self.root, 'claim', 'N002', '--owner', f'agent-{i}'],
@@ -162,7 +222,11 @@ class HandoffTests(unittest.TestCase):
         self.run_cli(*args, '--depends', 'N001@99', ok=False)
         p = self.root/'nodes/N005.md'
         p.write_text(p.read_text()+'\nA concurrent manual edit.\n')
-        self.assertIn('edited since claim', self.run_cli(*args, ok=False))
+        self.assertIn('edited directly during the claim', self.run_cli(*args, ok=False))
+        self.claim('N003')  # a claimant's direct edit does not block other agents
+        self.assertIn('restored; the edited file is saved at .handoff/outside/N005.1.md', self.run_cli('restore', 'N005'))
+        self.run_cli('finish', 'N005', '--claim', token, '--draft', self.root/'.handoff/outside/N005.1.md')
+        self.assertIn('A concurrent manual edit.', (self.root/'nodes/N005.md').read_text())
         t = self.claim('N001', '--reopen')
         self.assertIn('N001@1 ', self.run_cli('finish', 'N001', '--claim', t, '--draft', draft, '--editorial'))
         self.assertIn('Status: READY', (self.root/'nodes/N002.md').read_text())

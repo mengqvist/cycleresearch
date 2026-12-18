@@ -39,8 +39,8 @@ Run these commands from the repository root. The owner names the agent and sessi
 tool=./reasoning/tools/node
 "$tool" show N014
 token=$("$tool" claim N014 --owner claude-k3q9vz)
-cp reasoning/nodes/N014.md /tmp/N014-claude-k3q9vz.md
-# Edit the body of the draft. Declare a changed premise with --depends.
+sed -n '/^## /,$p' reasoning/nodes/N014.md > /tmp/N014-claude-k3q9vz.md   # the body
+# Edit the draft. Declare a changed premise with --depends.
 "$tool" finish N014 --claim "$token" --draft /tmp/N014-claude-k3q9vz.md \
     --summary "The second observation rules out the proposed ordering."
 ```
@@ -52,7 +52,7 @@ To create a node, write its body — the sections from `## Task and local contex
     --depends 'N012@2' --draft /tmp/new-node.md    # prints the new ID, for example N020
 ```
 
-The tool writes the title line and header, checks the new node with the rest of the tree, and refuses it if anything is wrong, such as a missing section, an unknown parent or a pin that is not the premise's current revision. Each ID is issued once: it skips IDs of existing nodes, archived revisions and earlier issues, so sessions creating nodes at the same time never get the same one. `--status WAITING` or `BLOCKED` creates a node that is not yet ready.
+The tool writes the title line and header, checks the new node with the rest of the tree, and refuses it if anything is wrong, such as a missing section, an unknown parent or a pin that is not the premise's current revision. Each ID is issued once: it skips IDs of existing nodes, archived revisions and earlier issues, so sessions creating nodes at the same time never get the same one. `--status WAITING` or `BLOCKED` creates a node that is not yet ready. `--claim OWNER` creates the node and claims it in one locked step, so another session cannot claim or retire it in between, and prints the ID and the token on one line: `read -r id token < <("$tool" new ... --claim claude-k3q9vz)`.
 
 To change an unclaimed node's status or parent, give the reason, which the tool records in the node:
 
@@ -70,7 +70,7 @@ To move around the tree without opening files, `"$tool" related N014` lists the 
 
 A new claim accepts READY or NEEDS_REVIEW. Use `--reopen` for an intentional new cycle on a node in any other status, such as a finished, waiting or blocked task. To take over an abandoned claim, read the owner, time and generation with `show`, then use `claim N014 --owner codex-e7f02b --reclaim GENERATION`. This fences out the old token even if that session returns. A hand-written IN_FLIGHT lease, as older versions of the protocol used, must be settled before the node can be claimed.
 
-With `--draft FILE`, finish accepts a full Markdown node or prose to replace just its Result. Use `--status BLOCKED` with a draft recording the blocker and resumption condition, or `--status READY` with the next operation. The default outcome is RESOLVED. For a claimed node, the tool owns the status, revision, cycles and lease fields. A full draft must match the claimed node's ID, parent and base revision. An existing node edited outside the tool since claim produces a conflict. Preserve the manual edit, review the current node and merge it into a separate draft before reclaiming.
+With `--draft FILE`, finish takes the node's body, from `## Task and local context` down, the same format `new` takes, or prose alone to replace just the Result. A full copy of the node is also accepted if its header is unchanged. Use `--status BLOCKED` with a draft recording the blocker and resumption condition, or `--status READY` with the next operation. The default outcome is RESOLVED. For a claimed node, the tool owns the status, revision, cycles and lease fields. If the claimed node file itself was edited, finish refuses; `restore` (below) saves that edit so it can be submitted as the draft.
 
 A draft finish advances the revision when the Result or dependency list changes. Use `--editorial` for wording-only edits, or `--material` when assumptions or evidence change despite identical Result text. A material finish archives the prior node in `.handoff/history/`, flags dependent findings for review and records changes against outstanding claims. For a draft, `--depends` can replace the full dependency list, including with `none`.
 
@@ -83,6 +83,19 @@ When the same premises have newer revisions, compare them with the argument. If 
 
 This records the old and new pins and the reason in the node, logs one review cycle, and keeps the result revision. Existing downstream review flags still require reconciliation. Adding or dropping a premise, editing the Result, or changing the evidence calls for a draft finish. Both forms check the submitted pins. If a premise changed during your claim, inspect the change and also pass `--reconciled` to acknowledge it.
 
-A successful finish adds one cycle in completion order, updates the budget and log, and regenerates the tree and graph. Agents still author the interpretation, parent integration notes, manual map sections, structural reviews and synthesis. Revisit those summaries when a premise changes. Retrying the same accepted submission returns its receipt without logging a second cycle. Keep the draft until you have that receipt.
+A successful finish adds one cycle in completion order, updates the log, and regenerates the tree and graph. Agents still author the interpretation, parent integration notes, manual map sections, structural reviews and synthesis. Revisit those summaries when a premise changes. Retrying the same accepted submission returns its receipt without logging a second cycle. Keep the draft until you have that receipt.
+
+The tool keeps the cycle count in `.handoff/cycles.json` and redraws the map's budget line from it on every change, so an agent saving an old copy of the map cannot roll the count back. Agents update only the structural-review cycle on that line.
+
+### Edits made outside the tool
+
+The tool keeps a copy of every node file it writes, under `.handoff/written/`; on its first run in an investigation it takes the existing nodes as its own. A node file that differs from that copy, appeared without the tool or was deleted was edited outside it. While any unclaimed node is in that state, every command that changes the tree refuses and names the nodes; `show` and `related` still work and print a warning, and `tree.py` reports an error. To clear it:
+
+```sh
+"$tool" restore          # every unclaimed node edited outside the tool
+"$tool" restore N014     # one node, claimed or not
+```
+
+`restore` puts back the tool's last version and adds a change note to the node. It saves the edited file under `.handoff/outside/` first, so its text can be reused: as the draft for `finish` if the node is claimed, as the body for `new` if the node was created by hand (the file is moved out of `nodes/`), or through a claim and finish otherwise. Edits to a claimed node do not block other agents: the claimant sorts them out with `restore` before finishing.
 
 Keep the complete investigation, including `.handoff/`, on one shared local POSIX filesystem. All participating writers must use the commands for managed node, log, budget and graph updates. Coordinate direct human edits separately. Both CLI entry points share a short directory lock. Each node command first completes a pending file journal, so a fresh session can run `show` after an interruption. If a human edit conflicts with recovery, the tool identifies the file and retains the journal. Back up the investigation as a unit, including the hidden directory.

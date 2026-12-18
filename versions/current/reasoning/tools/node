@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create, read, claim, finish and re-status investigation nodes.
+"""Create, read, claim, finish, re-status and restore investigation nodes.
 
 The only writer of node files. Agents supply prose; this tool writes headers.
 """
@@ -18,9 +18,12 @@ from handoff_store import checksum, commit, digest, recover
 
 STATE = '.handoff/claims.json'
 ISSUED = '.handoff/ids.json'
+OUTSIDE = '.handoff/outside'
 NEW_STATUSES = ('READY', 'WAITING', 'BLOCKED')
 SET_STATUSES = ('READY', 'WAITING', 'BLOCKED', 'NEEDS_REVIEW', 'RETIRED')
 BUDGET = re.compile(r'^(\d+)( of (\d+) cycles used; last structural review: cycle \d+)\s*$', re.M)
+OUTSIDE_HELP = ("Every change to a node goes through this tool. Run 'node restore' to undo these edits; "
+                "it saves each edited file under .handoff/outside/ so its text can be reused as a draft.")
 
 
 def headers(text, **changes):
@@ -57,16 +60,34 @@ def checked(nodes, lint, cycle):
 
 def load_nodes(root, writes, lint):
     names = {p.name for p in (root / 'nodes').glob('N*.md')}
-    names |= {Path(k).name for k in writes if k.startswith('nodes/')}
+    for k, v in writes.items():
+        if k.startswith('nodes/'):
+            (names.add if v is not None else names.discard)(Path(k).name)
     return {Path(name).stem: tree.parse_text(Path(name).stem, writes[f'nodes/{name}'], lint)
             if f'nodes/{name}' in writes else tree.parse_node(root / 'nodes' / name, lint)
             for name in sorted(names)}
 
 
-def publish(root, writes, claims, map_text, cycle):
+def start_tracking(root):
+    """Take the current node files as the tool's own on its first run in an investigation."""
+    written = root / tree.WRITTEN
+    if not written.is_dir():
+        commit(root, {f'{tree.WRITTEN}/{p.name}': p.read_text() for p in (root / 'nodes').glob('N*.md')})
+        written.mkdir(parents=True, exist_ok=True)
+
+
+def publish(root, writes, claims, map_text, cycle, check=True):
     lint = tree.Lint()
     nodes = load_nodes(root, writes, lint)
-    checked(nodes, lint, cycle)
+    if check:
+        checked(nodes, lint, cycle)
+    for path in [k for k in writes if k.startswith('nodes/')]:
+        # The tool's copy of each node it writes: anything else in nodes/ was edited outside it.
+        writes[f'{tree.WRITTEN}/{Path(path).name}'] = writes[path]
+    if cycle is not None:
+        writes[tree.CYCLES] = json.dumps({'used': cycle}) + '\n'
+        if budget := BUDGET.search(map_text):
+            map_text = map_text[:budget.start(1)] + str(cycle) + map_text[budget.end(1):]
     writes[STATE] = json.dumps(claims, indent=2) + '\n'
     writes['map.md'] = tree.updated_map_text(map_text, tree.render_block(nodes, lint, cycle))
     writes['graph.md'] = tree.render_mermaid(nodes)
@@ -99,10 +120,22 @@ def new(root, a, nodes, claims):
         target = nodes.get(d)
         if not target or pin != target.revision:
             raise ValueError(f'{d}@{pin}: current revision is {target.revision if target else "missing"}; pin the current revision')
-    writes[f'nodes/{nid}.md'] = text
     map_text = (root / 'map.md').read_text()
-    publish(root, writes, claims, map_text, tree.current_cycle(root / 'map.md'))
-    print(nid)
+    used = tree.current_cycle(root / 'map.md')
+    token = None
+    if a.claim:
+        # Create and claim under one lock, so no other session can take the node in between.
+        if a.status != 'READY':
+            raise ValueError('--claim creates a READY node and claims it; leave out --status')
+        budget = BUDGET.search(map_text)
+        if not budget:
+            raise ValueError("missing map budget line: a plain line 'N of B cycles used; last structural review: cycle R'")
+        if (used or 0) + len(claims) >= int(budget[3]):
+            raise ValueError('remaining investigation cycles are exhausted or already claimed')
+        text, token = take(claims, tree.parse_text(nid, text, tree.Lint()), text, a.claim, used or 0)
+    writes[f'nodes/{nid}.md'] = text
+    publish(root, writes, claims, map_text, used)
+    print(f'{nid} {token}' if token else nid)
 
 
 def set_node(root, a, n, source, nodes, claims):
@@ -145,6 +178,41 @@ def set_node(root, a, n, source, nodes, claims):
             flagged.append(dependent)
     publish(root, writes, claims, (root / 'map.md').read_text(), cycle)
     print(f'{n.id}: {note}' + (f'; check {", ".join(flagged)}' if flagged else ''))
+
+
+def restore(root, a, claims):
+    """Undo edits made to node files outside the tool, keeping each edited file under .handoff/outside/."""
+    found = dict(tree.outside_edits(root))
+    targets = a.ids or [nid for nid in found if nid not in claims]
+    if not targets:
+        print('Nothing to restore: every unclaimed node matches what the tool last wrote.')
+        return
+    cycle = tree.current_cycle(root / 'map.md')
+    writes, report = {}, []
+    for nid in targets:
+        if nid not in found:
+            raise ValueError(f'{nid} matches what the tool last wrote; nothing to restore')
+        node_path, ours = root / f'nodes/{nid}.md', root / f'{tree.WRITTEN}/{nid}.md'
+        saved = None
+        if node_path.exists():
+            k = 1
+            while (root / f'{OUTSIDE}/{nid}.{k}.md').exists():
+                k += 1
+            saved = f'{OUTSIDE}/{nid}.{k}.md'
+            writes[saved] = node_path.read_text()
+        if not ours.exists():
+            writes[f'nodes/{nid}.md'] = None
+            report.append(f'{nid}: was not created by the tool; moved to {saved}. Recreate it with node new, using its body as the draft.')
+            continue
+        what = f'an edit made outside the node tool was undone; the edited file is saved at {saved}' if saved \
+            else 'the file was deleted outside the node tool and has been restored'
+        text = ours.read_text().rstrip() + f'\n\n## Change note (cycle {cycle or 0})\n{what[0].upper()}{what[1:]}.\n'
+        writes[f'nodes/{nid}.md'] = text
+        if nid in claims:
+            claims[nid]['fingerprint'] = digest(text.encode())
+        report.append(f'{nid}: restored' + (f'; the edited file is saved at {saved}' if saved else ''))
+    publish(root, writes, claims, (root / 'map.md').read_text(), cycle, check=False)
+    print('\n'.join(report))
 
 
 def related(n, nodes):
@@ -207,8 +275,7 @@ def show(root, n, claims, source):
             print(path)
 
 
-def claim(root, a, n, source, claims, map_text, budget):
-    used, limit = int(budget[1]), int(budget[3])
+def claim(root, a, n, source, claims, map_text, used, limit):
     existing = claims.get(n.id)
     if existing:
         if a.reclaim != existing['generation']:
@@ -222,17 +289,22 @@ def claim(root, a, n, source, claims, map_text, budget):
         raise ValueError('legacy lease without an owner record; reconcile the lease before claiming')
     if not existing and used + len(claims) >= limit:
         raise ValueError('remaining investigation cycles are exhausted or already claimed')
-    original = existing['original'] if existing else n.status
-    token = secrets.token_hex(16)
-    generation = secrets.token_hex(6)
     working = review_handoff(source, n) if n.status in tree.FINISHED else source
-    working = headers(working, Status='IN_FLIGHT', Lease=f'cycle {max(1, used)}')
-    claims[n.id] = dict(owner=a.owner, since=datetime.now(timezone.utc).isoformat(),
-                        generation=generation, key=digest(token.encode()), original=original,
-                        fingerprint=digest(working.encode()), pins=n.depends,
-                        changes=existing['changes'] if existing else [])
+    working, token = take(claims, n, working, a.owner, used, existing)
     publish(root, {f'nodes/{n.id}.md': working}, claims, map_text, used)
     print(token)
+
+
+def take(claims, n, text, owner, used, existing=None):
+    """Record a claim on node n. Returns the claimed node text and the claim token."""
+    token = secrets.token_hex(16)
+    working = headers(text, Status='IN_FLIGHT', Lease=f'cycle {max(1, used)}')
+    claims[n.id] = dict(owner=owner, since=datetime.now(timezone.utc).isoformat(),
+                        generation=secrets.token_hex(6), key=digest(token.encode()),
+                        original=existing['original'] if existing else n.status,
+                        fingerprint=digest(working.encode()), pins=n.depends,
+                        changes=existing['changes'] if existing else [])
+    return working, token
 
 
 def consumers(nodes, source):
@@ -247,7 +319,7 @@ def consumers(nodes, source):
     return sorted(found)
 
 
-def finish(root, a, n, source, nodes, claims, map_text, budget):
+def finish(root, a, n, source, nodes, claims, map_text, used, limit):
     key = digest(a.claim.encode())
     receipt = f'.handoff/receipts/{key}.json'
     reviewing = a.repin is not None
@@ -272,12 +344,13 @@ def finish(root, a, n, source, nodes, claims, map_text, budget):
     if not c or c['key'] != key:
         raise ValueError('claim is absent or has been replaced; draft retained')
     if checksum(root / f'nodes/{n.id}.md') != c['fingerprint']:
-        raise ValueError('node edited since claim; inspect, reclaim, and merge your draft')
+        raise ValueError(f'{n.id} was edited directly during the claim; run node restore {n.id}, '
+                         'which saves the edited file under .handoff/outside/, and finish with it as the draft')
     if c['changes'] and not a.reconciled:
         raise ValueError('premises changed during claim: ' + ', '.join(c['changes']) +
                          '; inspect changes and submit with --reconciled')
-    used = int(budget[1]) + 1
-    if used > int(budget[3]):
+    used += 1
+    if used > limit:
         raise ValueError('investigation cycle budget exhausted')
     lint = tree.Lint()
     full = re.match(r'^#\s+N\d{3,}\b', draft) is not None
@@ -286,11 +359,14 @@ def finish(root, a, n, source, nodes, claims, map_text, budget):
         if proposed.parent != n.parent or proposed.revision != n.revision:
             raise ValueError('draft parent or base revision differs from claimed node')
         candidate = draft
+    elif draft.lstrip().startswith('## '):
+        # A body draft, as for node new: the tool keeps the title and header.
+        candidate = source.partition('\n## ')[0].rstrip() + '\n\n' + draft.strip() + '\n'
     else:
-        # A Result-only submission is Markdown prose. Full drafts can change
-        # working sections and add or remove context.
+        # A Result-only submission is Markdown prose.
         if re.search(r'^## ', draft, re.M):
-            raise ValueError('use a full node draft for multiple H2 sections')
+            raise ValueError('a draft with section headings must start with one: give the body from '
+                             '"## Task and local context" down, or the Result text alone')
         lines = source.splitlines(keepends=True)
         start = end = len(lines)
         fence = None
@@ -372,7 +448,6 @@ def finish(root, a, n, source, nodes, claims, map_text, budget):
         record['review'] = dict(previous_pins=n.depends, checked_pins=proposed.depends, reason=reason)
     writes[receipt] = json.dumps(record) + '\n'
     del claims[n.id]
-    map_text = map_text[:budget.start(1)] + str(used) + map_text[budget.end(1):]
     publish(root, writes, claims, map_text, used)
     print(message)
 
@@ -387,6 +462,9 @@ def main():
     s.add_argument('--draft', type=Path, required=True, help='Markdown body starting with "## Task and local context"')
     s.add_argument('--depends', help='premises with current pins, e.g. N002@3, N003@1')
     s.add_argument('--status', choices=NEW_STATUSES, default='READY')
+    s.add_argument('--claim', metavar='OWNER', help='also claim the new node; prints the ID and the claim token')
+    s = sub.add_parser('restore', help='undo edits made to node files outside this tool')
+    s.add_argument('ids', nargs='*', metavar='NODE', help='default: every unclaimed node edited outside the tool')
     for cmd in ('show', 'related', 'claim', 'finish', 'set'):
         s = sub.add_parser(cmd)
         s.add_argument('id', metavar='NODE')
@@ -397,7 +475,7 @@ def main():
         if cmd == 'finish':
             s.add_argument('--claim', required=True)
             submission = s.add_mutually_exclusive_group(required=True)
-            submission.add_argument('--draft', type=Path)
+            submission.add_argument('--draft', type=Path, help='the node body from "## Task and local context" down, or the Result text alone')
             submission.add_argument('--repin', metavar='REASON', help='record why updated pins leave the existing result, assumptions and evidence valid; supply the checked pins with --depends')
             s.add_argument('--status', choices=sorted(tree.STATUSES - {'IN_FLIGHT'}), default='RESOLVED')
             s.add_argument('--depends', help='explicit replacement list, e.g. N002@3, N003@1')
@@ -416,9 +494,18 @@ def main():
     root = a.root.resolve()
     with tree.workspace_lock(root):
         recover(root)
+        start_tracking(root)
+        claims = json.loads((root / STATE).read_text()) if (root / STATE).exists() else {}
+        if a.cmd == 'restore':
+            restore(root, a, claims)
+            return
+        outside = [f'{nid} was {message}.' for nid, message in tree.outside_edits(root) if nid not in claims]
+        if outside and a.cmd not in ('show', 'related'):
+            raise ValueError('\n'.join(outside) + '\n' + OUTSIDE_HELP)
+        if outside:
+            print('Warning: ' + ' '.join(outside) + ' ' + OUTSIDE_HELP + '\n', file=sys.stderr)
         lint = tree.Lint()
         nodes = load_nodes(root, {}, lint)
-        claims = json.loads((root / STATE).read_text()) if (root / STATE).exists() else {}
         if a.cmd == 'new':
             new(root, a, nodes, claims)
             return
@@ -438,10 +525,11 @@ def main():
             budget = BUDGET.search(map_text)
             if not budget:
                 raise ValueError("missing map budget line: a plain line 'N of B cycles used; last structural review: cycle R'")
+            used, limit = tree.current_cycle(root / 'map.md'), int(budget[3])
             if a.cmd == 'claim':
-                claim(root, a, n, source, claims, map_text, budget)
+                claim(root, a, n, source, claims, map_text, used, limit)
             else:
-                finish(root, a, n, source, nodes, claims, map_text, budget)
+                finish(root, a, n, source, nodes, claims, map_text, used, limit)
 
 
 if __name__ == '__main__':
