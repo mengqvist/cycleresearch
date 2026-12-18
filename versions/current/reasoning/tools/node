@@ -144,8 +144,18 @@ def consumers(nodes, source):
 def finish(root, a, n, source, nodes, claims, map_text, budget):
     key = digest(a.claim.encode())
     receipt = f'.handoff/receipts/{key}.json'
-    draft = a.draft.read_text()
-    signature = digest(json.dumps([n.id, draft, a.status, a.depends, a.summary,
+    reviewing = a.repin is not None
+    if reviewing:
+        reason = ' '.join(a.repin.split())
+        if not reason or not a.depends or a.material or a.editorial:
+            raise ValueError('--repin requires a review reason and --depends; use a draft for material or editorial changes')
+        # Keep authored content intact. A tagged payload also distinguishes the
+        # receipt from an ordinary draft with the same text as the review reason.
+        draft = source
+        submission = {'repin': reason}
+    else:
+        submission = draft = a.draft.read_text()
+    signature = digest(json.dumps([n.id, submission, a.status, a.depends, a.summary,
                                    a.material, a.editorial, a.reconciled]).encode())
     if (root / receipt).exists():
         saved = json.loads((root / receipt).read_text())
@@ -196,25 +206,37 @@ def finish(root, a, n, source, nodes, claims, map_text, budget):
                         Cycles=', '.join(map(str, [*n.cycles, used])))
     proposed = tree.parse_text(n.id, candidate, lint)
     nodes[n.id] = proposed
+    relying_on_premises = reviewing or a.status == 'RESOLVED'
+    if reviewing:
+        before, after = dict(n.depends), dict(proposed.depends)
+        if not tree.has_content(n.sections.get('result', '')):
+            raise ValueError('--repin requires an existing result to review')
+        if before.keys() != after.keys() or None in before.values():
+            raise ValueError('--repin must retain the same previously pinned premises; use a draft to change the evidential basis')
+        changes = [f'{d}@{old} → @{after[d]}' for d, old in before.items() if after[d] != old]
+        if not changes:
+            raise ValueError('--repin requires at least one changed revision pin')
+        review_note = ', '.join(changes) + '. ' + reason
+        candidate = candidate.rstrip() + f'\n\n## Premise review (cycle {used})\n{review_note}\n'
     for d, pin in proposed.depends:
         target = nodes.get(d)
         if not target or pin != target.revision:
             raise ValueError(f'{d}@{pin}: current revision is {target.revision if target else "missing"}; reconcile the draft pins')
-        if a.status == 'RESOLVED' and not tree.has_content(target.sections.get('result', '')):
+        if relying_on_premises and not tree.has_content(target.sections.get('result', '')):
             raise ValueError(f'{d}@{pin} has no recorded result to use as a premise')
     for invalid, message in tree.premise_problems(proposed, nodes):
-        if invalid and a.status == 'RESOLVED':
+        if invalid and relying_on_premises:
             raise ValueError(message)
     # Claiming a node temporarily changes its workflow status. Preserve the
     # meaning of NEEDS_REVIEW while a reviewer is working on it.
     for d, other in claims.items():
-        if d != n.id and (other['original'] == 'NEEDS_REVIEW' or other['changes']) and n.id in consumers(nodes, d) and a.status == 'RESOLVED':
+        if d != n.id and (other['original'] == 'NEEDS_REVIEW' or other['changes']) and n.id in consumers(nodes, d) and relying_on_premises:
             raise ValueError(f'{d} is being reconciled; finish that review first')
     if lint.errors:
         raise ValueError('\n'.join(msg for level, _, msg in lint.items if level == 'ERROR'))
     old_result = n.sections.get('result', '')
     changed = proposed.sections.get('result', '') != old_result
-    material = a.material or proposed.depends != n.depends or (changed and not a.editorial)
+    material = a.material or (proposed.depends != n.depends and not reviewing) or (changed and not a.editorial)
     rev = n.revision + int(material)
     writes = {f'nodes/{n.id}.md': headers(candidate, Revision=rev)}
     reviews = []
@@ -232,14 +254,17 @@ def finish(root, a, n, source, nodes, claims, map_text, budget):
                 path = f'nodes/{dependent}.md'
                 writes[path] = headers(review_handoff((root / path).read_text(), target), Status='NEEDS_REVIEW')
             reviews.append(dependent)
-    default_summary = proposed.sections.get('result' if a.status == 'RESOLVED' else 'next operation')
+    default_summary = review_note if reviewing else proposed.sections.get('result' if a.status == 'RESOLVED' else 'next operation')
     summary = ' '.join((a.summary or default_summary or a.status).split()[:40])
     message = f'{n.id}@{rev} {a.status} (cycle {used})'
     if reviews:
         message += '; check ' + ', '.join(reviews)
     log = root / 'log.md'
     writes['log.md'] = (log.read_text() if log.exists() else '# Cycle log\n').rstrip() + f'\n\n{used}. {n.id}@{rev}: {summary}\n'
-    writes[receipt] = json.dumps(dict(signature=signature, message=message)) + '\n'
+    record = dict(signature=signature, message=message)
+    if reviewing:
+        record['review'] = dict(previous_pins=n.depends, checked_pins=proposed.depends, reason=reason)
+    writes[receipt] = json.dumps(record) + '\n'
     del claims[n.id]
     map_text = map_text[:budget.start(1)] + str(used) + map_text[budget.end(1):]
     publish(root, writes, claims, map_text, used)
@@ -259,7 +284,9 @@ def main():
             s.add_argument('--reopen', action='store_true', help='explicitly revisit an inactive node')
         if cmd == 'finish':
             s.add_argument('--claim', required=True)
-            s.add_argument('--draft', type=Path, required=True)
+            submission = s.add_mutually_exclusive_group(required=True)
+            submission.add_argument('--draft', type=Path)
+            submission.add_argument('--repin', metavar='REASON', help='record why updated pins leave the existing result, assumptions and evidence valid; supply the checked pins with --depends')
             s.add_argument('--status', choices=sorted(tree.STATUSES - {'IN_FLIGHT'}), default='RESOLVED')
             s.add_argument('--depends', help='explicit replacement list, e.g. N002@3, N003@1')
             s.add_argument('--summary', help='short cycle log entry')

@@ -47,9 +47,18 @@ cp reasoning/nodes/N014.md /tmp/N014-session-a.md
 
 A new claim accepts READY or NEEDS_REVIEW. Use `--reopen` for an intentional new cycle on a finished or blocked task. To take over an abandoned claim, read the owner, time and generation with `show`, then use `claim N014 --owner new-session --reclaim GENERATION`. This fences out the old token even if that session returns. A pre-existing manual IN_FLIGHT lease must be settled before the first managed claim.
 
-A finish accepts a full Markdown node draft or prose to replace just its Result. Use `--status BLOCKED` with a draft recording the blocker and resumption condition, or `--status READY` with the next operation. The default outcome is RESOLVED. The tool owns status, revision, cycles and lease fields. A full draft must match the claimed node's ID, parent and base revision. An existing node edited outside the tool since claim produces a conflict. Preserve the manual edit, review the current node and merge it into a separate draft before reclaiming.
+With `--draft FILE`, finish accepts a full Markdown node or prose to replace just its Result. Use `--status BLOCKED` with a draft recording the blocker and resumption condition, or `--status READY` with the next operation. The default outcome is RESOLVED. The tool owns status, revision, cycles and lease fields. A full draft must match the claimed node's ID, parent and base revision. An existing node edited outside the tool since claim produces a conflict. Preserve the manual edit, review the current node and merge it into a separate draft before reclaiming.
 
-Changes to Result text or dependency pins advance the revision by default. Use `--editorial` for wording-only edits, or `--material` for changed assumptions or evidence even if the Result wording is identical. A changed dependency list always advances the revision. A material finish archives the prior node in `.handoff/history/`, flags dependent findings for review through the dependency graph and records changes against outstanding claims. Finish checks the draft's pins, including newly added ones. After a conflict, inspect the evidence, edit the draft, and submit it again. Use `--reconciled` to acknowledge changes reported against your claim. For a prose-only draft, `--depends 'N003@2, N009@1'` supplies the full updated dependency list. Use `none` when you explicitly remove all dependencies.
+A draft finish advances the revision when the Result or dependency list changes. Use `--editorial` for wording-only edits, or `--material` when assumptions or evidence change despite identical Result text. A material finish archives the prior node in `.handoff/history/`, flags dependent findings for review and records changes against outstanding claims. For a draft, `--depends` can replace the full dependency list, including with `none`.
+
+When the same premises have newer revisions, compare them with the argument. If the finding, assumptions, and evidential basis still hold, finish the review with the complete list of checked pins and a reason:
+
+```sh
+"$tool" finish N014 --claim "$token" --depends 'N003@2, N009@1' \
+    --repin 'The corrected range describes a different cohort. The counts used here are unchanged.'
+```
+
+This records the old and new pins and the reason in the node, logs one review cycle, and keeps the result revision. Existing downstream review flags still require reconciliation. Adding or dropping a premise, editing the Result, or changing the evidence calls for a draft finish. Both forms check the submitted pins. If a premise changed during your claim, inspect the change and also pass `--reconciled` to acknowledge it.
 
 A successful finish adds one cycle in completion order, updates the budget and log, and regenerates the tree and graph. Agents still author the interpretation, parent integration notes, manual map sections, structural reviews and synthesis. Revisit those summaries when a premise changes. Retrying the same accepted submission returns its receipt without logging a second cycle. Keep the draft until you have that receipt.
 

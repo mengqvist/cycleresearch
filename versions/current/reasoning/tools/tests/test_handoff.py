@@ -92,6 +92,49 @@ class HandoffTests(unittest.TestCase):
         self.assertIn('N001@1 ', self.run_cli('finish', 'N001', '--claim', t, '--draft', draft, '--editorial'))
         self.assertIn('Status: READY', (self.root/'nodes/N002.md').read_text())
 
+    def test_review_updates_pins_without_revising_result_or_adding_a_second_notice(self):
+        self.put('N002', status='RESOLVED', depends='N001@1', result='Finding survives.')
+        downstream = self.claim('N004', '--reopen')
+        upstream = self.claim('N001', '--reopen')
+        self.run_cli('finish', 'N001', '--claim', upstream, '--draft',
+                     self.draft('source.md', 'Corrected an unrelated range.'))
+        notice = self.run_cli('show', 'N004')
+        self.assertIn('Changed premise: N001@1 -> @2', notice)
+        review = self.claim('N002')
+        reason = 'Only the range in the introduction changed.'
+        args = ('finish', 'N002', '--claim', review, '--repin', reason, '--depends', 'N001@2')
+        self.assertIn('N002@1 RESOLVED (cycle 2)', self.run_cli(*args))
+        self.assertIn('N002@1 RESOLVED (cycle 2)', self.run_cli(*args))
+        self.assertIn('different submission', self.run_cli(*args[:5], 'Another reason.', *args[6:], ok=False))
+        stored = (self.root/'nodes/N002.md').read_text()
+        self.assertIn('Depends on: N001@2', stored)
+        self.assertIn('## Result\nFinding survives.\n', stored)
+        self.assertEqual(stored.count('N001@1 → @2. ' + reason), 1)
+        self.assertEqual((self.root/'log.md').read_text().count('2. N002@1:'), 1)
+        self.assertFalse((self.root/'.handoff/history/N002@1.md').exists())
+        packet = self.run_cli('show', 'N004')
+        self.assertIn('Changed premise: N001@1 -> @2', packet)
+        self.assertNotIn('Changed premise: N002', packet)
+        self.run_cli('finish', 'N004', '--claim', downstream, '--reconciled', '--editorial',
+                     '--draft', self.draft('same.md', 'Combined result.'))
+
+    def test_review_guards_and_default_material_repin(self):
+        self.put('N002', status='RESOLVED', depends='N001@1', result='Prior finding.')
+        token = self.claim('N002', '--reopen')
+        args = ('finish', 'N002', '--claim', token)
+        self.assertIn('at least one changed', self.run_cli(*args, '--repin', 'Checked.', '--depends', 'N001@1', ok=False))
+        origin = self.claim('N001', '--reopen')
+        self.run_cli('finish', 'N001', '--claim', origin, '--draft', self.draft('basis.md', 'New basis.'))
+        self.assertIn('changed during claim', self.run_cli(*args, '--repin', 'Checked.', '--depends', 'N001@2', ok=False))
+        for deps, note in [('none', 'Checked.'), ('N001@2, N005@1', 'Checked.'),
+                           ('N001@9', 'Checked.'), ('N001@2', ' ')]:
+            with self.subTest(deps=deps, note=note):
+                self.run_cli(*args, '--reconciled', '--repin', note, '--depends', deps, ok=False)
+        # Same finding with a materially different basis still takes the ordinary path.
+        self.assertIn('N002@2', self.run_cli(*args, '--reconciled', '--depends', 'N001@2',
+                                             '--draft', self.draft('same.md', 'Prior finding.')))
+        self.assertTrue((self.root/'.handoff/history/N002@1.md').is_file())
+
     def test_process_kill_recovery_retry_and_unchanged_draft(self):
         token = self.claim('N001', '--reopen')
         draft = self.draft('result.md', 'A corrected conclusion.')
