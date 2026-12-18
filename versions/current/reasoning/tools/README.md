@@ -1,5 +1,7 @@
 # Node structure and handoff checks
 
+`node` is the only writer of node files: agents write prose in drafts, and the tool writes titles and headers, validates the whole tree with `tree.py`, and updates the map, graph and log. `tree.py` can also be run on its own to check an investigation.
+
 `tree.py` checks the record an agent leaves behind. It does not judge research quality, confidence, or the method the agent chooses. It never edits a node, changes its status, or updates a revision pin automatically.
 
 ```sh
@@ -38,18 +40,31 @@ tool=./reasoning/tools/node
 "$tool" show N014
 token=$("$tool" claim N014 --owner claude-k3q9vz)
 cp reasoning/nodes/N014.md /tmp/N014-claude-k3q9vz.md
-# Edit the draft and update its Depends on field if you adopt a new premise.
+# Edit the body of the draft. Declare a changed premise with --depends.
 "$tool" finish N014 --claim "$token" --draft /tmp/N014-claude-k3q9vz.md \
     --summary "The second observation rules out the proposed ordering."
 ```
 
-To create a node, request its ID first and write the file under that name:
+To create a node, write its body — the sections from `## Task and local context` down — and give the tool the rest:
 
 ```sh
-id=$("$tool" new-id)    # for example N015
+"$tool" new --parent N013 --title 'Does the order of fragments matter?' \
+    --depends 'N012@2' --draft /tmp/new-node.md    # prints the new ID, for example N020
 ```
 
-The tool issues each ID once. It skips IDs used by existing nodes, archived revisions and earlier requests, so sessions creating nodes at the same time never receive the same ID.
+The tool writes the title line and header, checks the new node with the rest of the tree, and refuses it if anything is wrong, such as a missing section, an unknown parent or a pin that is not the premise's current revision. Each ID is issued once: it skips IDs of existing nodes, archived revisions and earlier issues, so sessions creating nodes at the same time never get the same one. `--status WAITING` or `BLOCKED` creates a node that is not yet ready.
+
+To change an unclaimed node's status or parent, give the reason, which the tool records in the node:
+
+```sh
+"$tool" set N017 --status NEEDS_REVIEW --reason 'The question now excludes cached files.'
+"$tool" set N009 --status RETIRED --reason 'Superseded by N015. Revive if level 9 matters again.'
+"$tool" set N011 --parent N015 --reason 'Same sub-question as N015.'
+```
+
+Statuses that `set` accepts are READY, WAITING, BLOCKED, NEEDS_REVIEW and RETIRED. A finished node can only be flagged NEEDS_REVIEW or RETIRED; to rework it, claim it with `--reopen`. A NEEDS_REVIEW flag is carried to every node that depends on the flagged one, as after a material finish. `set` refuses claimed nodes and parent loops, and spends no cycle.
+
+To move around the tree without opening files, `"$tool" related N014` lists the node's parent, children, premises (with a note if a pin is stale) and consumers.
 
 `node --root PATH show N014` selects another investigation. The packet includes the question, map, node and local Markdown links listed in Required context. A link such as `[Finding](N003.md#result)` expands to the pinned Result. For a stale pin the command looks up the archived revision and tells you if that historical text is unavailable. Small text files (up to 16 KiB) are included. Large inputs, external locations and other anchors remain references.
 

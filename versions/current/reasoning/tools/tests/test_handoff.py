@@ -47,25 +47,80 @@ class HandoffTests(unittest.TestCase):
         p.write_text(text)
         return p
 
-    def test_new_ids_are_unique_and_skip_existing_and_archived_nodes(self):
+    BODY = ('## Task and local context\nCheck one claim.\n\n## Done when\nThe claim is settled.\n\n'
+            '## Next operation\nRead the source.\n\n## Required context\nNone.\n')
+
+    def new(self, *args, ok=True, body=BODY):
+        draft = self.draft('body.md', body)
+        return self.run_cli('new', '--title', 'A new question', '--draft', draft, *args, ok=ok)
+
+    def test_new_writes_the_header_and_issues_unique_ids(self):
         archive = self.root / '.handoff/history'
         archive.mkdir(parents=True)
         (archive / 'N009@1.md').write_text('# N009 — Removed node\n')
-        self.assertEqual(self.run_cli('new-id'), 'N010')
-        self.assertEqual(self.run_cli('new-id'), 'N011')  # issued, even though no file was written
+        nid = self.new('--parent', 'N005', '--depends', 'N001@1')
+        self.assertEqual(nid, 'N010')
+        text = (self.root / 'nodes/N010.md').read_text()
+        self.assertTrue(text.startswith('# N010 — A new question\nStatus: READY\nRevision: 1\nParent: N005\nDepends on: N001@1\n'))
+        self.assertIn('N010', (self.root / 'map.md').read_text())
 
-        def request(_):
-            return subprocess.run([CLI, '--root', self.root, 'new-id'], capture_output=True, text=True)
+        draft = self.draft('body.md', self.BODY)
+        def create(_):
+            return subprocess.run([CLI, '--root', self.root, 'new', '--title', 'Parallel', '--parent', 'root',
+                                   '--draft', draft], capture_output=True, text=True)
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
-            results = list(pool.map(request, range(6)))
-        self.assertTrue(all(r.returncode == 0 for r in results))
-        self.assertEqual(sorted(r.stdout.strip() for r in results), [f'N{i:03d}' for i in range(12, 18)])
+            results = list(pool.map(create, range(6)))
+        self.assertTrue(all(r.returncode == 0 for r in results), [r.stderr for r in results])
+        self.assertEqual(sorted(r.stdout.strip() for r in results), [f'N{i:03d}' for i in range(11, 17)])
 
-    def test_new_id_starts_a_fresh_investigation_at_n001(self):
+    def test_new_refuses_headers_bad_parents_stale_pins_and_incomplete_bodies(self):
+        self.assertIn('body only', self.new('--parent', 'root', ok=False, body='# N006 — Mine\nStatus: READY\n'))
+        self.assertIn('does not exist', self.new('--parent', 'N999', ok=False))
+        self.assertIn('current revision is 1', self.new('--parent', 'root', '--depends', 'N001@2', ok=False))
+        self.assertIn('Done when', self.new('--parent', 'root', ok=False, body='## Task and local context\nOnly this.\n'))
+        self.assertFalse((self.root / 'nodes/N006.md').exists())
+        self.assertEqual(self.new('--parent', 'root'), 'N006')  # refused requests used no ID
+
+    def test_new_starts_a_fresh_investigation_at_n001(self):
         with tempfile.TemporaryDirectory() as fresh:
-            p = subprocess.run([CLI, '--root', fresh, 'new-id'], capture_output=True, text=True)
+            (Path(fresh) / 'map.md').write_text('# Map\n\n## Tree\n')
+            draft = self.draft('body.md', self.BODY)
+            p = subprocess.run([CLI, '--root', fresh, 'new', '--title', 'First', '--parent', 'root', '--draft', draft],
+                               capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(p.stdout.strip(), 'N001')
+
+    def test_set_changes_unclaimed_nodes_and_records_why(self):
+        self.run_cli('set', 'N005', '--status', 'RETIRED', '--reason', 'Superseded by N003.')
+        text = (self.root / 'nodes/N005.md').read_text()
+        self.assertIn('Status: RETIRED', text)
+        self.assertIn('Status READY → RETIRED. Superseded by N003.', text)
+        self.run_cli('set', 'N003', '--parent', 'N002', '--reason', 'Same sub-question.')
+        self.assertIn('Parent: N002', (self.root / 'nodes/N003.md').read_text())
+        out = self.run_cli('set', 'N001', '--status', 'NEEDS_REVIEW', '--reason', 'The question changed.')
+        self.assertIn('check N002, N003, N004', out)  # the flag is carried downstream
+        self.assertIn('Status: NEEDS_REVIEW', (self.root / 'nodes/N004.md').read_text())
+        flagged = (self.root / 'nodes/N001.md').read_text()
+        self.assertIn('Status: NEEDS_REVIEW', flagged)
+        self.assertIn('## Next operation', flagged)  # review sections added so the flagged node stays valid
+        self.assertIn('0 of 500 cycles used', (self.root / 'map.md').read_text())  # no cycle spent
+
+    def test_set_refuses_claimed_nodes_finished_rework_and_parent_loops(self):
+        self.claim('N002')
+        self.assertIn('claimed', self.run_cli('set', 'N002', '--status', 'BLOCKED', '--reason', 'x', ok=False))
+        self.run_cli('set', 'N005', '--status', 'RETIRED', '--reason', 'Not needed.')
+        self.assertIn('--reopen', self.run_cli('set', 'N005', '--status', 'READY', '--reason', 'x', ok=False))
+        self.run_cli('set', 'N003', '--parent', 'N005', '--reason', 'Group.')
+        self.assertIn('cycle', self.run_cli('set', 'N005', '--parent', 'N003', '--reason', 'Loop.', ok=False))
+        self.assertIn('Parent: root', (self.root / 'nodes/N005.md').read_text())
+
+    def test_related_lists_parent_children_premises_and_consumers(self):
+        self.run_cli('set', 'N003', '--parent', 'N002', '--reason', 'Group.')
+        out = self.run_cli('related', 'N002')
+        self.assertIn('Parent: root', out)
+        self.assertIn('Children:\n  N003', out)
+        self.assertIn('Premises:\n  N001', out)
+        self.assertIn('Consumers:\n  N004', out)
 
     def test_process_race_takeover_and_fenced_token(self):
         def compete(i):

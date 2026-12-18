@@ -8,7 +8,7 @@ Every version ships instructions for both agents: `CLAUDE.md` for Claude Code an
 
 The current workflow keeps status, revisions, and dependencies in each node's header. After each cycle, the tools use those headers to update the map and dependency graph and flag inconsistencies. The agent records a structural review every ten cycles.
 
-Every cycle goes through the `node` tool: the agent claims a node so no other agent takes the same one, and finishing it records the result, its effect on dependent findings, and the cycle count in one step. Several agents can therefore work on one investigation at once, as sessions running side by side or as subagents sent out by one session, without being told about each other. [Project setup](current/README.md) · [Claude instructions](current/CLAUDE.md) · [Codex instructions](current/AGENTS.md)
+Agents write prose and the `node` tool writes every node file. Every cycle goes through it: the agent claims a node so no other agent takes the same one, and finishing it records the result, its effect on dependent findings, and the cycle count in one step. Several agents can therefore work on one investigation at once, as sessions running side by side or as subagents sent out by one session, without being told about each other. [Project setup](current/README.md) · [Claude instructions](current/CLAUDE.md) · [Codex instructions](current/AGENTS.md)
 
 ## v0.2 — Long Division for Thinking
 

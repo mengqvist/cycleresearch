@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Issue node IDs, and read, claim and finish one investigation node."""
+"""Create, read, claim, finish and re-status investigation nodes.
+
+The only writer of node files. Agents supply prose; this tool writes headers.
+"""
 import argparse
 import json
 import os
@@ -15,6 +18,8 @@ from handoff_store import checksum, commit, digest, recover
 
 STATE = '.handoff/claims.json'
 ISSUED = '.handoff/ids.json'
+NEW_STATUSES = ('READY', 'WAITING', 'BLOCKED')
+SET_STATUSES = ('READY', 'WAITING', 'BLOCKED', 'NEEDS_REVIEW', 'RETIRED')
 BUDGET = re.compile(r'^(\d+)( of (\d+) cycles used; last structural review: cycle \d+)\s*$', re.M)
 
 
@@ -51,9 +56,11 @@ def checked(nodes, lint, cycle):
 
 
 def load_nodes(root, writes, lint):
-    return {p.stem: tree.parse_text(p.stem, writes[f'nodes/{p.name}'], lint)
-            if f'nodes/{p.name}' in writes else tree.parse_node(p, lint)
-            for p in sorted((root / 'nodes').glob('N*.md'))}
+    names = {p.name for p in (root / 'nodes').glob('N*.md')}
+    names |= {Path(k).name for k in writes if k.startswith('nodes/')}
+    return {Path(name).stem: tree.parse_text(Path(name).stem, writes[f'nodes/{name}'], lint)
+            if f'nodes/{name}' in writes else tree.parse_node(root / 'nodes' / name, lint)
+            for name in sorted(names)}
 
 
 def publish(root, writes, claims, map_text, cycle):
@@ -66,19 +73,102 @@ def publish(root, writes, claims, map_text, cycle):
     commit(root, writes)
 
 
-def new_id(root):
-    """Issue an ID no node, archived revision or earlier request has used.
-
-    Runs under the workspace lock, so concurrent requests get distinct IDs.
-    """
+def issue_id(root):
+    """Pick an ID no node, archived revision or earlier issue has used. Caller holds the lock."""
     used = [int(p.stem[1:]) for p in (root / 'nodes').glob('N*.md') if tree.ID_RE.fullmatch(p.stem)]
     used += [int(m[1]) for p in (root / '.handoff/history').glob('N*@*.md')
              if (m := re.fullmatch(r'N(\d{3,})@\d+\.md', p.name))]
     state = root / ISSUED
     last = json.loads(state.read_text())['last'] if state.exists() else 0
     issued = max([last, *used]) + 1
-    commit(root, {ISSUED: json.dumps({'last': issued}) + '\n'})
-    return f'N{issued:03d}'
+    return f'N{issued:03d}', {ISSUED: json.dumps({'last': issued}) + '\n'}
+
+
+def new(root, a, nodes, claims):
+    """Create a node from a body draft. The tool writes the title line and header."""
+    title = ' '.join(a.title.split())
+    if not title:
+        raise ValueError('--title must not be empty')
+    body = a.draft.read_text().strip()
+    if not body.startswith('## '):
+        raise ValueError('the draft holds the node body only; start it with "## Task and local context"')
+    nid, writes = issue_id(root)
+    text = (f'# {nid} — {title}\nStatus: {a.status}\nRevision: 1\nParent: {a.parent}\n'
+            f'Depends on: {a.depends or "none"}\n\n{body}\n')
+    for d, pin in tree.parse_text(nid, text, tree.Lint()).depends:
+        target = nodes.get(d)
+        if not target or pin != target.revision:
+            raise ValueError(f'{d}@{pin}: current revision is {target.revision if target else "missing"}; pin the current revision')
+    writes[f'nodes/{nid}.md'] = text
+    map_text = (root / 'map.md').read_text()
+    publish(root, writes, claims, map_text, tree.current_cycle(root / 'map.md'))
+    print(nid)
+
+
+def set_node(root, a, n, source, nodes, claims):
+    """Change the status or parent of an unclaimed node, recording why in its body."""
+    if n.id in claims or n.status == 'IN_FLIGHT':
+        raise ValueError(f'{n.id} is claimed; only its claimant changes it, through finish')
+    reason = ' '.join(a.reason.split())
+    if not reason:
+        raise ValueError('--reason must not be empty')
+    changes, notes = {}, []
+    if a.status and a.status != n.status:
+        if n.status in tree.FINISHED and a.status not in {'NEEDS_REVIEW', 'RETIRED'}:
+            raise ValueError(f'{n.id} is {n.status}; flag it NEEDS_REVIEW or RETIRED, or claim it with --reopen to rework it')
+        changes['Status'] = a.status
+        notes.append(f'status {n.status} → {a.status}')
+    if a.parent and a.parent != n.parent:
+        changes['Parent'] = a.parent
+        notes.append(f'parent {n.parent} → {a.parent}')
+    if not changes:
+        raise ValueError('nothing to change: give a different --status or --parent')
+    text = source
+    if n.status in tree.FINISHED and changes.get('Status', n.status) not in tree.FINISHED:
+        text = review_handoff(text, n)
+    cycle = tree.current_cycle(root / 'map.md')
+    note = '; '.join(notes)
+    note = note[0].upper() + note[1:]
+    text = headers(text, **changes).rstrip() + f'\n\n## Change note (cycle {cycle or 0})\n{note}. {reason}\n'
+    writes = {f'nodes/{n.id}.md': text}
+    flagged = []
+    if changes.get('Status') == 'NEEDS_REVIEW':
+        # Carry the flag downstream, as a material finish does.
+        for dependent in consumers(nodes, n.id):
+            if dependent in claims:
+                claims[dependent]['changes'].append(f'{n.id} flagged NEEDS_REVIEW')
+            elif nodes[dependent].status in {'RETIRED', 'NEEDS_REVIEW'}:
+                continue
+            else:
+                path = f'nodes/{dependent}.md'
+                writes[path] = headers(review_handoff((root / path).read_text(), nodes[dependent]), Status='NEEDS_REVIEW')
+            flagged.append(dependent)
+    publish(root, writes, claims, (root / 'map.md').read_text(), cycle)
+    print(f'{n.id}: {note}' + (f'; check {", ".join(flagged)}' if flagged else ''))
+
+
+def related(n, nodes):
+    """Print the node's neighbours: the way to move up and down the tree."""
+    def label(nid):
+        t = nodes.get(nid)
+        return f'{nid} — {t.title} ({t.status}, r{t.revision})' if t else f'{nid} (missing)'
+
+    def listing(name, lines):
+        print(f'{name}:' + ('' if lines else ' none'))
+        for line in lines:
+            print(f'  {line}')
+
+    print(label(n.id))
+    print('Parent: ' + ('root' if n.parent == 'root' else label(n.parent)))
+    listing('Children', [label(k) for k in sorted(nodes) if nodes[k].parent == n.id])
+    premises = []
+    for d, pin in n.depends:
+        t = nodes.get(d)
+        stale = f'; pinned @{pin}, now r{t.revision}' if t and pin is not None and pin != t.revision else ''
+        premises.append(f'{label(d)} used @{pin}{stale}')
+    listing('Premises', premises)
+    listing('Consumers', [f'{label(k)} uses @{dict(nodes[k].depends)[n.id]}'
+                          for k in sorted(nodes) if any(d == n.id for d, _ in nodes[k].depends)])
 
 
 def show(root, n, claims, source):
@@ -291,8 +381,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
     sub = p.add_subparsers(dest='cmd', required=True)
-    sub.add_parser('new-id', help='issue an unused node ID for a new node file')
-    for cmd in ('show', 'claim', 'finish'):
+    s = sub.add_parser('new', help='create a node from a body draft and print its ID')
+    s.add_argument('--title', required=True)
+    s.add_argument('--parent', required=True, metavar='NODE_OR_ROOT')
+    s.add_argument('--draft', type=Path, required=True, help='Markdown body starting with "## Task and local context"')
+    s.add_argument('--depends', help='premises with current pins, e.g. N002@3, N003@1')
+    s.add_argument('--status', choices=NEW_STATUSES, default='READY')
+    for cmd in ('show', 'related', 'claim', 'finish', 'set'):
         s = sub.add_parser(cmd)
         s.add_argument('id', metavar='NODE')
         if cmd == 'claim':
@@ -311,29 +406,35 @@ def main():
             group.add_argument('--editorial', action='store_true', help='only wording changed')
             group.add_argument('--material', action='store_true', help='basis or assumptions changed')
             s.add_argument('--reconciled', action='store_true', help='acknowledge reviewed changes during claim')
+        if cmd == 'set':
+            s.add_argument('--status', choices=SET_STATUSES)
+            s.add_argument('--parent', metavar='NODE_OR_ROOT')
+            s.add_argument('--reason', required=True, help='why; recorded in the node')
     a = p.parse_args()
     if os.name != "posix":
         p.error("managed handoffs require a shared local POSIX filesystem")
     root = a.root.resolve()
     with tree.workspace_lock(root):
         recover(root)
-        if a.cmd == 'new-id':
-            print(new_id(root))
+        lint = tree.Lint()
+        nodes = load_nodes(root, {}, lint)
+        claims = json.loads((root / STATE).read_text()) if (root / STATE).exists() else {}
+        if a.cmd == 'new':
+            new(root, a, nodes, claims)
             return
         if not tree.ID_RE.fullmatch(a.id):
             raise ValueError('expected node id such as N014')
-        lint = tree.Lint()
-        nodes = load_nodes(root, {}, lint)
         if a.id not in nodes:
             raise ValueError(f'unknown node {a.id}')
         n = nodes[a.id]
         source = (root / f'nodes/{n.id}.md').read_text()
-        claims = json.loads((root / STATE).read_text()) if (root / STATE).exists() else {}
-        map_text = (root / 'map.md').read_text()
-        if a.cmd == 'show':
+        if a.cmd in ('show', 'related'):
             tree.check(nodes, lint, tree.current_cycle(root / 'map.md'))
-            show(root, n, claims, source)
+            show(root, n, claims, source) if a.cmd == 'show' else related(n, nodes)
+        elif a.cmd == 'set':
+            set_node(root, a, n, source, nodes, claims)
         else:
+            map_text = (root / 'map.md').read_text()
             budget = BUDGET.search(map_text)
             if not budget:
                 raise ValueError("missing map budget line: a plain line 'N of B cycles used; last structural review: cycle R'")
