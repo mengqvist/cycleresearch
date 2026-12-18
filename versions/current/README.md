@@ -12,6 +12,7 @@ AGENTS.md                 # Instructions for Codex
 CLAUDE.md                 # Instructions for Claude Code
 reasoning/
 ├── question.md           # Supplied empty for your question
+├── map.md                # Starting map, including the budget line
 └── tools/
     ├── tree.py           # Validates nodes and generates the map and graph
     ├── node              # Executable for showing, claiming, and finishing nodes
@@ -22,7 +23,7 @@ reasoning/
 
 If you work directly in a fresh copy of the starter, open `reasoning/question.md` and write your question using the outline below. To add the framework to another repository, copy the whole starter `reasoning/` folder, preserving the executable bit on `tools/node`. Place `AGENTS.md` at the repository root for Codex, `CLAUDE.md` for Claude Code, or both. If the target already has agent instructions, merge the protocol into them.
 
-On the first run, the agent creates the map, log, and first node under `reasoning/nodes/`. It creates `reasoning/evidence/` when it saves evidence. To resume an existing investigation, use its existing `reasoning/` folder and the resume prompt below.
+On the first run, the agent fills in the map and creates the first node under `reasoning/nodes/`. The log starts with the first finished cycle. It creates `reasoning/evidence/` when it saves evidence. To resume an existing investigation, use its existing `reasoning/` folder and the resume prompt below.
 
 The bundled tests are available for optional verification. [Tool guide](reasoning/tools/README.md)
 
@@ -54,13 +55,13 @@ If you already have a first test in mind, describe it and the output you’d exp
 
 In the parser example, a useful first task would save a failing input and identify the first missing record. A possible success condition would require an explanation of why that record disappears and a regression test covering the failing chunk boundary. That gives the first node a concrete job while leaving the cause open.
 
-The budget is not part of the question. The agent instructions set it to 500 cycles, with a structural review every ten. To change it, edit the number in section 3 of both `CLAUDE.md` and `AGENTS.md`. For an investigation that has already started, also change the second number in the **Budget** line of `reasoning/map.md`.
+The budget is not part of the question. The agent instructions set it to 500 cycles, with a structural review every ten. To change it, edit the number in section 3 of both `CLAUDE.md` and `AGENTS.md`, and the second number in the **Budget** line of `reasoning/map.md`.
 
 ## Start or resume a run
 
 Start your agent in the target repository root. For a fresh investigation, give it this prompt:
 
-> Read the project instructions and `reasoning/question.md`. Create the initial map, log, and first executable node, then carry out its next operation. Continue under the workflow’s stopping rules.
+> Read the project instructions and `reasoning/question.md`. Fill in the map's current picture, create the first executable node, then carry out its next operation. Continue under the workflow’s stopping rules.
 
 For a later session:
 
@@ -68,7 +69,7 @@ For a later session:
 
 ## Run one agent or several
 
-Every agent works through the `reasoning/tools/node` commands, whether it is alone, runs beside other sessions, or was sent out as a subagent. `show` collects the context for a node, `claim` reserves it so no other agent takes the same one, and `finish` records the result, flags dependent findings for review, logs the cycle, and updates the map. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
+Every agent works through the `reasoning/tools/node` commands, whether it is alone, runs beside other sessions, or was sent out as a subagent. `show` collects the context for a node, `claim` reserves it so no other agent takes the same one, `new-id` issues an unused ID for a new node, and `finish` records the result, flags dependent findings for review, logs the cycle, and updates the map. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
 
 Start every session from the same folder on one machine. Keep the whole investigation there, including the hidden `reasoning/.handoff/` folder, and not on a network drive or in a synced folder. [Tool guide](reasoning/tools/README.md#working-on-a-node-across-sessions)
 

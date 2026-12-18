@@ -31,21 +31,29 @@ Initialization reuses an existing Tree heading. Ambiguous or incomplete generate
 
 ## Working on a node across sessions
 
-Run these commands from the repository root. The owner can be a session name. The claim prints a token on stdout. Each session keeps its own draft file.
+Run these commands from the repository root. The owner names the agent and session, such as `claude-k3q9vz` or `codex-e7f02b`. The claim prints a token on stdout. Each session keeps its own draft file.
 
 ```sh
 tool=./reasoning/tools/node
 "$tool" show N014
-token=$("$tool" claim N014 --owner session-a)
-cp reasoning/nodes/N014.md /tmp/N014-session-a.md
+token=$("$tool" claim N014 --owner claude-k3q9vz)
+cp reasoning/nodes/N014.md /tmp/N014-claude-k3q9vz.md
 # Edit the draft and update its Depends on field if you adopt a new premise.
-"$tool" finish N014 --claim "$token" --draft /tmp/N014-session-a.md \
+"$tool" finish N014 --claim "$token" --draft /tmp/N014-claude-k3q9vz.md \
     --summary "The second observation rules out the proposed ordering."
 ```
 
+To create a node, request its ID first and write the file under that name:
+
+```sh
+id=$("$tool" new-id)    # for example N015
+```
+
+The tool issues each ID once. It skips IDs used by existing nodes, archived revisions and earlier requests, so sessions creating nodes at the same time never receive the same ID.
+
 `node --root PATH show N014` selects another investigation. The packet includes the question, map, node and local Markdown links listed in Required context. A link such as `[Finding](N003.md#result)` expands to the pinned Result. For a stale pin the command looks up the archived revision and tells you if that historical text is unavailable. Small text files (up to 16 KiB) are included. Large inputs, external locations and other anchors remain references.
 
-A new claim accepts READY or NEEDS_REVIEW. Use `--reopen` for an intentional new cycle on a node in any other status, such as a finished, waiting or blocked task. To take over an abandoned claim, read the owner, time and generation with `show`, then use `claim N014 --owner new-session --reclaim GENERATION`. This fences out the old token even if that session returns. A pre-existing manual IN_FLIGHT lease must be settled before the first managed claim.
+A new claim accepts READY or NEEDS_REVIEW. Use `--reopen` for an intentional new cycle on a node in any other status, such as a finished, waiting or blocked task. To take over an abandoned claim, read the owner, time and generation with `show`, then use `claim N014 --owner codex-e7f02b --reclaim GENERATION`. This fences out the old token even if that session returns. A pre-existing manual IN_FLIGHT lease must be settled before the first managed claim.
 
 With `--draft FILE`, finish accepts a full Markdown node or prose to replace just its Result. Use `--status BLOCKED` with a draft recording the blocker and resumption condition, or `--status READY` with the next operation. The default outcome is RESOLVED. The tool owns status, revision, cycles and lease fields. A full draft must match the claimed node's ID, parent and base revision. An existing node edited outside the tool since claim produces a conflict. Preserve the manual edit, review the current node and merge it into a separate draft before reclaiming.
 

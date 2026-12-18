@@ -47,6 +47,26 @@ class HandoffTests(unittest.TestCase):
         p.write_text(text)
         return p
 
+    def test_new_ids_are_unique_and_skip_existing_and_archived_nodes(self):
+        archive = self.root / '.handoff/history'
+        archive.mkdir(parents=True)
+        (archive / 'N009@1.md').write_text('# N009 — Removed node\n')
+        self.assertEqual(self.run_cli('new-id'), 'N010')
+        self.assertEqual(self.run_cli('new-id'), 'N011')  # issued, even though no file was written
+
+        def request(_):
+            return subprocess.run([CLI, '--root', self.root, 'new-id'], capture_output=True, text=True)
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            results = list(pool.map(request, range(6)))
+        self.assertTrue(all(r.returncode == 0 for r in results))
+        self.assertEqual(sorted(r.stdout.strip() for r in results), [f'N{i:03d}' for i in range(12, 18)])
+
+    def test_new_id_starts_a_fresh_investigation_at_n001(self):
+        with tempfile.TemporaryDirectory() as fresh:
+            p = subprocess.run([CLI, '--root', fresh, 'new-id'], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stdout.strip(), 'N001')
+
     def test_process_race_takeover_and_fenced_token(self):
         def compete(i):
             return subprocess.run([CLI, '--root', self.root, 'claim', 'N002', '--owner', f'agent-{i}'],

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read, claim, and finish one investigation node."""
+"""Issue node IDs, and read, claim and finish one investigation node."""
 import argparse
 import json
 import os
@@ -14,6 +14,7 @@ import tree
 from handoff_store import checksum, commit, digest, recover
 
 STATE = '.handoff/claims.json'
+ISSUED = '.handoff/ids.json'
 BUDGET = re.compile(r'^(\d+)( of (\d+) cycles used; last structural review: cycle \d+)\s*$', re.M)
 
 
@@ -63,6 +64,21 @@ def publish(root, writes, claims, map_text, cycle):
     writes['map.md'] = tree.updated_map_text(map_text, tree.render_block(nodes, lint, cycle))
     writes['graph.md'] = tree.render_mermaid(nodes)
     commit(root, writes)
+
+
+def new_id(root):
+    """Issue an ID no node, archived revision or earlier request has used.
+
+    Runs under the workspace lock, so concurrent requests get distinct IDs.
+    """
+    used = [int(p.stem[1:]) for p in (root / 'nodes').glob('N*.md') if tree.ID_RE.fullmatch(p.stem)]
+    used += [int(m[1]) for p in (root / '.handoff/history').glob('N*@*.md')
+             if (m := re.fullmatch(r'N(\d{3,})@\d+\.md', p.name))]
+    state = root / ISSUED
+    last = json.loads(state.read_text())['last'] if state.exists() else 0
+    issued = max([last, *used]) + 1
+    commit(root, {ISSUED: json.dumps({'last': issued}) + '\n'})
+    return f'N{issued:03d}'
 
 
 def show(root, n, claims, source):
@@ -275,6 +291,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
     sub = p.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('new-id', help='issue an unused node ID for a new node file')
     for cmd in ('show', 'claim', 'finish'):
         s = sub.add_parser(cmd)
         s.add_argument('id', metavar='NODE')
@@ -300,6 +317,9 @@ def main():
     root = a.root.resolve()
     with tree.workspace_lock(root):
         recover(root)
+        if a.cmd == 'new-id':
+            print(new_id(root))
+            return
         if not tree.ID_RE.fullmatch(a.id):
             raise ValueError('expected node id such as N014')
         lint = tree.Lint()
