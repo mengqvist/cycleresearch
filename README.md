@@ -31,7 +31,7 @@ Choose a version and follow **that version’s README** to set up the target rep
 
 ### 3. Launch from the target repository
 
-With Docker running, use the script you copied in step 1. For Claude Code on Linux, the launcher shares your host’s `~/.claude/` directory and `~/.claude.json` file with the container. Before first use, make sure the directory exists and the JSON file exists as a regular file. Docker creates missing bind-mount paths as directories. [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/#syntax)
+With Docker running, use the script you copied in step 1. Each launcher keeps the agent’s login, settings and session history in its own Docker volume, not in your host’s `~/.claude/` or `~/.codex/`, so sign in once through the launcher before the first run. The volume is shared by every project you run with that launcher.
 
 For example, with Claude Code on Linux, sign in and exit the login session before starting a run.
 
@@ -76,7 +76,9 @@ Its `run` mode uses Codex's approval-and-sandbox bypass inside the container. Do
 
 These container setups reduce risk, but they are not perfect security boundaries. Container escapes and configuration mistakes are possible.
 
-Use a fresh clone or clean Git worktree, remove secrets such as `.env` files, and do not mount your Docker socket, SSH agent, home directory, cloud credentials, or unrelated files. The agent can freely modify everything inside the mounted repository.
+Use a fresh clone or clean Git worktree, remove secrets such as `.env` files, and do not mount your Docker socket, SSH agent, home directory, cloud credentials, or unrelated files. This includes your host’s `~/.claude/` and `~/.codex/` folders: tools on your machine run the hooks and settings stored there, so an agent that can write them can reach outside the container. The launchers use Docker volumes for this reason.
+
+The agent can freely modify everything inside the mounted repository, including files that tools on your machine run automatically, such as `.git/hooks/` and the project’s `.claude/` or `.vscode/` settings. Check those before you commit from the repository or open it in an editor or agent outside the container.
 
 ---
 
@@ -120,6 +122,8 @@ Use `shell` to open Bash inside the container, for example `./run_claude_mac.sh 
 ./run_codex_linux.sh exec \
   'Carry out the next research task and record the result according to the project instructions.'
 ```
+
+All four launchers accept optional resource limits for a single run: `MEMORY_LIMIT` (for example `16g`), `CPU_LIMIT` (for example `8`), and `PIDS_LIMIT`, the maximum number of processes and threads (default 4096). For example, `MEMORY_LIMIT=16g ./run_claude_linux.sh run`.
 
 ## Update the Claude Code or Codex CLI version
 

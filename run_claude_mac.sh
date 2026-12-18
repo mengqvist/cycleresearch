@@ -11,9 +11,26 @@ docker build -f Dockerfile.claude --build-arg "CLAUDE_VERSION=$CLAUDE_VERSION" -
 
 docker volume create "$CONFIG_VOLUME" >/dev/null
 
+# Session hardening. The agent never needs root, so drop every capability and
+# block setuid programs (su, mount, ...) from raising privileges. The process limit
+# counts threads, so keep it well above what a parallel numerical job uses.
+SESSION_FLAGS=(
+  --cap-drop=ALL
+  --security-opt=no-new-privileges:true
+  --pids-limit "${PIDS_LIMIT:-4096}"
+)
+# Optional resource limits. Leave unset to use Docker defaults.
+if [[ -n "${MEMORY_LIMIT:-}" ]]; then
+  SESSION_FLAGS+=(--memory "$MEMORY_LIMIT")
+fi
+if [[ -n "${CPU_LIMIT:-}" ]]; then
+  SESSION_FLAGS+=(--cpus "$CPU_LIMIT")
+fi
+
 run_container() {
   docker run -it --rm \
     --init \
+    "${SESSION_FLAGS[@]}" \
     -e CLAUDE_CONFIG_DIR=/home/claude/.claude \
     -e UV_LINK_MODE=copy \
     -v "$PWD":/workspace \
@@ -44,6 +61,7 @@ case "$MODE" in
 
   *)
     echo "Usage: ./run_claude_mac.sh [login|run|shell|version]"
+    echo "Optional: PIDS_LIMIT (default 4096), MEMORY_LIMIT (e.g. 16g), CPU_LIMIT (e.g. 8)"
     exit 1
     ;;
 esac

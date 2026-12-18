@@ -32,17 +32,17 @@ fi
 docker volume create "$CONFIG_VOLUME" >/dev/null
 docker volume create "$CACHE_VOLUME" >/dev/null
 
+# The agent cannot gain root, so the root filesystem stays writable, as in the
+# other launchers: the container is removed after each session, and research
+# jobs need an ordinary /tmp and home folder.
 DOCKER_COMMON=(
     docker run --rm
     --init
     --hostname codex-agent
     --user "$(id -u):$(id -g)"
-    --read-only
     --cap-drop=ALL
     --security-opt=no-new-privileges:true
-    --pids-limit "${PIDS_LIMIT:-1024}"
-    --tmpfs /tmp:rw,nosuid,nodev,size="${TMP_SIZE:-1g}"
-    --tmpfs /run:rw,nosuid,nodev,size=64m
+    --pids-limit "${PIDS_LIMIT:-4096}"
     --mount "type=bind,src=${PROJECT_DIR},dst=/workspace"
     --mount "type=volume,src=${CONFIG_VOLUME},dst=/home/agent/.codex"
     --mount "type=volume,src=${CACHE_VOLUME},dst=/home/agent/.cache"
@@ -190,6 +190,7 @@ Environment overrides:
   SKIP_UV_SYNC=1          Do not run uv sync before agent sessions.
   NO_BUILD=1              Reuse the already-built image.
   PROJECT_DIR=/path       Mount a project other than the current directory.
+  PIDS_LIMIT=4096         Maximum processes and threads (default 4096).
   MEMORY_LIMIT=16g        Optional Docker memory limit.
   CPU_LIMIT=8             Optional Docker CPU limit.
 USAGE
