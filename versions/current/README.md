@@ -4,14 +4,27 @@ In long division, the work on the page tells you where to pick up the calculatio
 
 ## Set up the target repository
 
-Use the main README for Docker setup, login, and launch commands. For v0.3, copy the agent instructions and `tree.py` from this folder, and put your research question in `reasoning/question.md`. [Docker setup](../../README.md#docker-setup) · [Runner files](../../README.md#1-copy-the-runner-files) · [Login and launch](../../README.md#3-launch-from-the-target-repository)
+The starter includes the agent instructions, tools, command reference, and regression tests.
 
-| File from this folder | Where it goes in the target repository |
-|---|---|
-| [CLAUDE.md](CLAUDE.md) for Claude Code or [AGENTS.md](AGENTS.md) for Codex | At the repository root, keeping the filename. Copy both if you use both agents. |
-| [tree.py](tree.py) | `reasoning/tools/tree.py`. Its location lets it find the nodes and map. |
+```text
+README.md                 # Setup and first-run guide
+AGENTS.md                 # Instructions for Codex
+CLAUDE.md                 # Instructions for Claude Code
+reasoning/
+├── question.md           # Supplied empty for your question
+└── tools/
+    ├── tree.py           # Validates nodes and generates the map and graph
+    ├── node              # Executable for showing, claiming, and finishing nodes
+    ├── handoff_store.py  # Locking and recovery for node
+    ├── README.md         # Command reference and handoff examples
+    └── tests/            # Tool regression tests
+```
 
-From the target repository root, create the directories with `mkdir -p reasoning/nodes reasoning/evidence reasoning/tools`. Copy the files, then write `reasoning/question.md`. The agent creates the map, log, and first node when you start.
+If you work directly in a fresh copy of the starter, open `reasoning/question.md` and write your question using the outline below. To add the framework to another repository, copy the whole starter `reasoning/` folder, preserving the executable bit on `tools/node`. Place `AGENTS.md` at the repository root for Codex, `CLAUDE.md` for Claude Code, or both. If the target already has agent instructions, merge the protocol into them.
+
+On the first run, the agent creates the map, log, and first node under `reasoning/nodes/`. It creates `reasoning/evidence/` when it saves evidence. To resume an existing investigation, use its existing `reasoning/` folder and the resume prompt below.
+
+For a single session, `tree.py` can run on its own. For multiple sessions writing to one investigation on a shared local POSIX filesystem, use the bundled `reasoning/tools/node` commands `show`, `claim`, and `finish`. The bundled tests are available for optional verification. [Tool guide](reasoning/tools/README.md)
 
 ## Write the research question
 
@@ -44,9 +57,9 @@ In the parser example, a useful first task would save a failing input and identi
 
 ## Start or resume a run
 
-Launch the agent from the target repository using the shell script you copied. For a fresh investigation, give it this prompt:
+Start your agent in the target repository root. For a fresh investigation, give it this prompt:
 
-> Read the project instructions and `reasoning/question.md`. Create the initial map and the first node, then carry out its next operation. Continue under the workflow’s stopping rules.
+> Read the project instructions and `reasoning/question.md`. Create the initial map, log, and first executable node, then carry out its next operation. Continue under the workflow’s stopping rules.
 
 For a later session:
 
@@ -61,12 +74,14 @@ For a later session:
 | What changed over time? | `reasoning/log.md` for a short entry per cycle and `reasoning/reviews.md` for decisions made at structural reviews. |
 | Which conclusions depend on a result? | `reasoning/graph.md`. Solid arrows connect parents to children. Dashed arrows connect a premise to the node that used it, labeled with the revision used. |
 
-After recording each cycle, the agent runs the following command from the target repository root. It reads the node headers, regenerates the tree and queue in the map, writes the graph, and reports inconsistencies. It needs at least one node. Add `--check` to check the nodes without writing files.
+Once the first node exists, run the following command from the target repository root to validate the nodes, refresh the tree and queue in the map, and write the graph. The agent runs it after each manually recorded cycle. Managed `node finish` performs this update as part of the handoff. Add `--check` for a read-only validation.
 
 ```bash
 uv run python reasoning/tools/tree.py
 ```
 
+The script uses the Python standard library. With Python 3.10 or later installed, you can also run `python3 reasoning/tools/tree.py` directly.
+
 Every ten cycles, or sooner if a premise fails or progress stalls, the agent reviews whether the work is moving the answer forward. Decisions that need your input appear under **Owner decisions** in the map. The agent can continue independent work while those decisions are open.
 
-When the question is answered, the budget runs out, or all remaining tasks are blocked, read `reasoning/synthesis.md` for the answer, the node revisions that support it, its limitations, and the most valuable remaining question.
+When the question is answered, the budget runs out, or all useful work is blocked, the agent responsible for the overall answer checks `reasoning/synthesis.md` against the current question and top-level findings. Read it for the answer, supporting revisions, limitations, and what remains open. At an ordinary session pause, the map and the next operation in the selected node are the handoff.

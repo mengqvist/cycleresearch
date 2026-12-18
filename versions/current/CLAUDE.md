@@ -69,6 +69,8 @@ At budget exhaustion, synthesise what is known rather than silently extending. I
 
 **Keep going.** The owner is usually not present, so ending a turn is not a pause — it is the investigation stopping with budget and work left, and nobody will notice until much later. Do not stop to report progress, summarise, or ask whether to continue. Stop only when the success condition is met, the budget is exhausted, the owner's instructions say to pause, or every remaining task is blocked. A decision that belongs to the owner blocks only the work that depends on it: record it under **Owner decisions** in the map and carry on with anything it does not touch. While `IN_FLIGHT` work is outstanding, work another ready node rather than waiting for it.
 
+When the managed handoff tool is installed, sessions sharing an investigation use `reasoning/tools/node show ID` for the context packet and `node claim ID --owner SESSION` (using the same executable path) before dispatch. Work in a separate draft. Submit it with `node finish ID --claim TOKEN --draft FILE`. Finish owns the revision, lease, propagation flags, cycle count, log entry and generated map/graph update. Coordinate manual edits to shared files and still write the interpretive summaries and structural reviews above. Inspect the owner and generation before explicitly reclaiming abandoned work. See [the handoff guide](reasoning/tools/README.md#working-on-a-node-across-sessions).
+
 ## 5. Node template
 
 Keep entries brief. Omit optional sections that do not help.
@@ -176,6 +178,10 @@ Hand-written sections refer to nodes by ID but **never restate a status or revis
 At cycles 10, 20, and every 10 cycles thereafter, or sooner when work stalls or a major premise fails, review the compressed picture: what has actually changed in the answer, whether the decomposition is still the right one, what alternative or interaction is missing, and which branch should stop. Looking back over these cycles, was a better next operation already available when another was chosen? If so, record what made it easy to miss. Retire branches rather than leaving them to rot in the queue. Append the review to `reviews.md`, keep only its decisions in the map, and adjust the queue. Read deeper only to resolve a specific concern.
 
 ## 9. Synthesis
+
+The agent responsible for the overall answer performs closeout when the root success condition is met, the investigation budget is exhausted, or all useful work is blocked. After recording the final results and propagating material changes, read the synthesis against the current question and the top-level Results it relies on. Before reporting the outcome to the owner, create or revise the synthesis wherever its answer, cited revisions, or limitations are missing or stale. At a budget or blocker stop, identify what remains open. This check is part of the final handoff.
+
+An individual worker finishes its assigned node and hands it back. At an owner-requested pause or session limit, leave the map and next operation ready for resumption. Produce a synthesis at that point if the investigation has also reached a closeout condition or the owner requested one.
 
 Start from the question, the map, and the top-level results. Inspect supporting detail where it matters; do not reread every descendant.
 
