@@ -14,7 +14,9 @@ certainty of an argument. Unfinished nodes may omit results; RESOLVED nodes must
 record one (including an inconclusive result). NEEDS_REVIEW and IN_FLIGHT nodes
 may keep old pins while reconciliation is pending. READY nodes warn about such
 premises, since their next operation may investigate them; RESOLVED consumers
-must reconcile them. No node is rewritten. Errors leave generated files intact.
+must reconcile them. A RESOLVED parent warns about any child it has not
+integrated as a premise; node finish refuses to resolve one. No node is
+rewritten. Errors leave generated files intact.
 Standard library only.
 """
 from __future__ import annotations
@@ -279,6 +281,52 @@ def premise_problems(node: Node, nodes: dict[str, Node]) -> list[tuple[bool, str
     return problems
 
 
+def premise_route(node: Node, target: str, nodes: dict[str, Node]) -> tuple[str, ...] | None:
+    """The chain of premises through which node uses target's result, or None."""
+    seen = {node.id}
+    pending = deque([(node.id,)])
+    while pending:
+        path = pending.popleft()
+        for dep, _ in nodes[path[-1]].depends:
+            if dep == target:
+                return (*path, dep)
+            if dep in nodes and dep not in seen:
+                seen.add(dep)
+                pending.append((*path, dep))
+    return None
+
+
+def integration_problems(parent: Node, nodes: dict[str, Node]) -> list[tuple[str, str]]:
+    """Children a parent's Result has not accounted for, as (child id, problem and fix).
+
+    A RESOLVED parent integrates its children: each child is finished, and each
+    RESOLVED child is a declared premise, so a later change to it flags the parent.
+    A child that uses the parent's own result cannot be one of its premises without
+    a dependency cycle; it is a consumer of the parent and belongs beside it.
+    """
+    declared = {dep for dep, _ in parent.depends}
+    problems = []
+    for cid in sorted(k for k, c in nodes.items() if c.parent == parent.id):
+        child = nodes[cid]
+        if child.status == "RETIRED":
+            continue
+        if route := premise_route(child, parent.id, nodes):
+            # Checked first: until it moves, neither node can be resolved before the other.
+            via = f" ({' → '.join(route)})" if len(route) > 2 else ""
+            problems.append((cid, f"child {cid} uses {parent.id}'s result{via}, so it is a consumer of {parent.id} "
+                                  f"rather than part of it: move it beside {parent.id} with "
+                                  f"node set {cid} --parent {parent.parent}"))
+        elif child.status == "IN_FLIGHT":
+            problems.append((cid, f"child {cid} is claimed: let its claimant finish it, or take over an abandoned "
+                                  f"claim with node claim {cid} --reclaim (node show {cid} gives the generation)"))
+        elif child.status != "RESOLVED":
+            problems.append((cid, f"child {cid} is {child.status}: finish or retire it first"))
+        elif cid not in declared:
+            problems.append((cid, f"child {cid} is RESOLVED and not a declared premise: integrate its result "
+                                  f"and declare {cid}@{child.revision}, or retire {cid} if it is not needed"))
+    return problems
+
+
 def check(nodes: dict[str, Node], lint: Lint, cycle: int | None) -> None:
     for n in nodes.values():
         n.children.clear()
@@ -327,6 +375,10 @@ def check(nodes: dict[str, Node], lint: Lint, cycle: int | None) -> None:
             lint.warn(n.id, "WAITING on nothing - every child and dependency has landed; is it READY to integrate?")
         if n.status in FINISHED and live_children:
             lint.warn(n.id, f"is {n.status} with unfinished children: {', '.join(live_children)}")
+        if n.status == "RESOLVED":
+            for cid, problem in integration_problems(n, nodes):
+                if premise_route(nodes[cid], n.id, nodes) or cid not in live_children:  # other unfinished children are reported above
+                    lint.warn(n.id, f"is RESOLVED, but {problem}")
 
     _cycles(nodes, lint, lambda n: [n.parent] if n.parent in nodes else [], "parent")
     _cycles(nodes, lint, lambda n: [d for d, _ in n.depends if d in nodes], "dependency")

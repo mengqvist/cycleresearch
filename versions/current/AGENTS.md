@@ -41,7 +41,7 @@ synthesis.md    Written at the end, not maintained during the work
 
 Keep `question.md` and `map.md` short — the map should stay under a page, with finished branches collapsed to one line each. Nodes are the only place detail accumulates. Use stable IDs and relative Markdown links. Create further structure only when actual work requires it.
 
-`log.md` is the chronological diary, written by `node finish` from your `--summary`: one entry per cycle, at most 40 words — action, result, implication — citing the node and revision (`N024@2`). The finding lives in the node; the log is the index to it.
+`log.md` is the chronological diary, written by `node finish` from your `--summary`: one entry per cycle, at most 40 words — action, result, implication. The tool starts each entry with the node and its revision, such as `N024@2:`, so leave them out of the summary. The finding lives in the node; the log is the index to it.
 
 ## 3. The question
 
@@ -130,7 +130,7 @@ Keep Next operation current, or state the condition that enables resumption.
 
 The tree has two kinds of link. `Parent` organises the work: a node's children are the nodes whose parent it is, and top-level nodes hang from the root question. `Depends on` lists the node results actually used as premises, each pinned to the revision relied on, and its reverse gives a node's consumers. Moving up — to the parent and the premises — gives context; moving down — to the children and the consumers — shows what a result supports and what a change would affect. Read the links with `node related` and the Tree block in the map. You decide the links and the tool records them: the parent and premises go to `node new`, a changed parent to `node set`, changed premises to `--depends`.
 
-A file you had to read is not automatically a logical dependency. Declare a premise when you adopt a result, including a child result used by its parent, pinned to the revision you relied on. The tool uses these pins to flag your node when a premise changes, so an undeclared premise is unprotected. Never use a circular dependency as support.
+A file you had to read is not automatically a logical dependency. Declare a premise when you adopt a result, pinned to the revision you relied on. A resolved parent declares every resolved child this way. The tool uses these pins to flag your node when a premise changes, so an undeclared premise is unprotected. Never use a circular dependency as support.
 
 | Status | Meaning |
 | --- | --- |
@@ -150,11 +150,13 @@ A claimed node is `IN_FLIGHT` until its claimant finishes it. Before dispatching
 
 Create a child when the work is roughly one cycle's worth, independently executable, or reusable. Keep smaller steps inline. Before splitting, search for an existing node that already covers it. Create children with `node new`. A node that is genuinely self-sufficient can be dispatched to a parallel agent; that is the practical test of whether its local context is complete. Claim it before dispatching it.
 
-Watch the shape of the tree as well as its content. When three or more nodes address the same sub-question, create the parent with `node new` and move them under it with `node set --parent`, so that the integration argument has somewhere to live; a flat tree of nodes all parented to the root defers every integration to a single step at synthesis, which is where it is hardest to do well and easiest to fake. The tool will not move a claimed node; move those once they land. If the map is already carrying named branches that no node represents, those branch names are the parents you are missing.
+Watch the shape of the tree as well as its content. When three or more nodes address the same sub-question, create a new parent named for that sub-question with `node new`, rather than promoting one of the nodes, and move them under it with `node set --parent`, so that the integration argument has somewhere to live; a flat tree of nodes all parented to the root defers every integration to a single step at synthesis, which is where it is hardest to do well and easiest to fake. The tool will not move a claimed node; move those once they land. If the map is already carrying named branches that no node represents, those branch names are the parents you are missing.
 
 Every decomposition must explain how its pieces contribute to the parent. Distinguish a sufficient argument from a collection of useful probes, and state the remaining gaps, shared assumptions, and interactions that separate tests would miss.
 
-A leaf is often the best next task, but a parent becomes `READY` (`node set`) as soon as enough results exist for useful integration — it need not wait for every child. Completing all children does not resolve the parent: make the connecting argument explicitly. Two mechanisms that both predict an observation have not been distinguished by it; integration may require a new discriminator, a combined model, or an honest statement that the question is underdetermined.
+A leaf is often the best next task, but a parent becomes `READY` (`node set`) as soon as enough results exist for useful integration — it need not wait for every child. Completing all children does not resolve the parent: make the connecting argument explicitly. The tool resolves a parent only when every child is finished and each resolved child is among its premises, so its result accounts for all of them; retire a child the answer no longer needs rather than leaving it out. Reviving a retired child later flags the parent for review. Two mechanisms that both predict an observation have not been distinguished by it; integration may require a new discriminator, a combined model, or an honest statement that the question is underdetermined.
+
+Work that checks or extends a finished result, such as an audit or a replication, uses that result as a premise, so it goes beside the node rather than under it: a child contributes to its parent's result, and no node can be both. The tool will not put a node under a resolved one.
 
 When comparing explanations, ask what observations differ between them, what would disprove the preferred one, and which alternative is missing. If this spans branches, keep `hypotheses.md` as a short index linking to authoritative nodes, with the decisive evidence for and against each. Record why a hypothesis is rejected or revived. Avoid unsupported numerical confidence.
 
@@ -162,11 +164,11 @@ When comparing explanations, ask what observations differ between them, what wou
 
 A summary must retain the finding, its basis, its scope, and its consequence. "W was first recorded after X; earlier observations are sparse" must not become "W began after X."
 
-A node's revision advances when its result, material assumptions, or evidential basis change — not for spelling or progress notes. `node finish` applies it; use `--material` or `--editorial` when the default would be wrong. Keep a short note of substantive corrections.
+Revision 1 is a node's first recorded result. The revision advances when that result, its material assumptions, or its evidential basis change — not for spelling or progress notes. `node finish` applies it; use `--material` or `--editorial` when the default would be wrong. Keep a short note of substantive corrections.
 
 When a finish changes a result materially, the tool archives the previous revision and flags every node that depends on it, directly or through others, `NEEDS_REVIEW`; agents holding claims on those nodes are told when they finish. Those reviews are ordinary work: queue them rather than solving every branch at once. In the same cycle, bring the map's current picture, `hypotheses.md` and `synthesis.md` in line wherever they cite the changed result. If you cannot finish that, list what remains under **Pending updates** in the map. To flag nodes yourself — when the question changes, or a review shows a premise is wrong — use `node set --status NEEDS_REVIEW`, which also flags everything downstream.
 
-During review, check the changed premise against the argument. If the finding, assumptions, and evidential basis still hold, record why and update the pin at the same result revision with `node finish --repin` and the checked pins. Otherwise submit a material revision. Either way, the finish sets the node's status again. A pin does not decide whether a conclusion survives; it records that the premise has moved since the conclusion was last checked.
+During review, check the changed premise against the argument. If the finding, assumptions, and evidential basis still hold, record why and update the pin at the same result revision with `node finish --repin` and the checked pins. When the flag came from further upstream and your own premises kept their revisions, give the pins unchanged; the review is still recorded. Otherwise submit a material revision. Either way, the finish sets the node's status again. A pin does not decide whether a conclusion survives; it records that the premise has moved since the conclusion was last checked.
 
 Checkpoint after meaningful operations, not only at session end: save evidence as you go and keep your draft current, so an interrupted cycle can resume from them.
 

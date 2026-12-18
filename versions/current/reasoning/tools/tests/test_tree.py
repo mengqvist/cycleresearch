@@ -199,6 +199,23 @@ class TreeTests(unittest.TestCase):
         _, lint = self.check({'N001': node(parent='N999')})
         self.assertGreater(lint.errors, 0)
 
+    def test_resolved_parent_warns_about_children_it_has_not_integrated(self):
+        _, lint = self.check({
+            'N001': node('N001', status='RESOLVED', depends='N002@1', result='Integrated.'),
+            'N002': node('N002', status='RESOLVED', parent='N001', result='Declared child.'),
+            'N003': node('N003', status='RESOLVED', parent='N001', result='Forgotten child.'),
+            'N004': node('N004', status='RESOLVED', parent='N001', depends='N001@1', result='Audit of N001.'),
+            'N005': node('N005', status='RETIRED', parent='N001'),
+            'N006': node('N006', parent='N001'),
+        })
+        messages = [m for level, nid, m in lint.items if nid == 'N001']
+        self.assertEqual(lint.errors, 0)  # warnings: older trees stay usable
+        self.assertTrue(any('child N003 is RESOLVED and not a declared premise' in m for m in messages))
+        self.assertTrue(any('child N004 uses N001' in m and '--parent root' in m for m in messages))
+        self.assertTrue(any('unfinished children: N006' in m for m in messages))
+        self.assertFalse(any('N002' in m or 'N005' in m for m in messages))
+        self.assertEqual(sum('N006' in m for m in messages), 1)  # reported once
+
     def test_cycles_remain_errors_and_render_without_crashing(self):
         for kind in ['parent', 'depends']:
             with self.subTest(kind=kind):

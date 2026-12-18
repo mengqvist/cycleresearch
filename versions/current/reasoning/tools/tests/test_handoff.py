@@ -78,7 +78,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(nid, 'N006')
         self.assertIn('Status: IN_FLIGHT', (self.root/'nodes/N006.md').read_text())
         self.assertIn('N006 is claimed', self.run_cli('set', 'N006', '--status', 'RETIRED', '--reason', 'x', ok=False))
-        self.assertIn('N006@2 RESOLVED (cycle 1)', self.run_cli('finish', 'N006', '--claim', token, '--draft',
+        self.assertIn('N006@1 RESOLVED (cycle 1)', self.run_cli('finish', 'N006', '--claim', token, '--draft',
                                                             self.draft('r.md', 'Answered.')))
         self.assertIn('leave out --status', self.new('--parent', 'root', '--claim', 'x', '--status', 'WAITING', ok=False))
 
@@ -175,7 +175,7 @@ class HandoffTests(unittest.TestCase):
         body = self.BODY + '\n## Result\nThe claim holds.\n'
         self.run_cli('finish', 'N005', '--claim', token, '--draft', self.draft('body.md', body))
         text = (self.root/'nodes/N005.md').read_text()
-        self.assertTrue(text.startswith('# N005 — A bounded question\nStatus: RESOLVED\nRevision: 2\n'))
+        self.assertTrue(text.startswith('# N005 — A bounded question\nStatus: RESOLVED\nRevision: 1\n'))  # a first result is revision 1
         self.assertIn('Check one claim.', text)
         self.assertIn('The claim holds.', text)
         token = self.claim('N002')
@@ -336,7 +336,7 @@ runpy.run_path(tool, run_name='__main__')
         self.assertIn('2 of 500 cycles used', (self.root/'map.md').read_text())
         log = (self.root/'log.md').read_text()
         for n, _ in tids:
-            self.assertEqual(log.count(f'{n}@2'), 1)
+            self.assertEqual(log.count(f'{n}@1'), 1)
 
     def test_last_budget_slot_is_reserved_for_claimant(self):
         p = self.root/'map.md'
@@ -345,3 +345,145 @@ runpy.run_path(tool, run_name='__main__')
         self.assertIn('already claimed', self.run_cli('claim', 'N002', '--owner', 'other', ok=False))
         self.run_cli('finish', 'N005', '--claim', token, '--draft', self.draft('last.md', 'Inconclusive.'))
         self.assertIn('500 of 500 cycles used', p.read_text())
+
+    def test_first_result_is_revision_one_and_flags_nobody(self):
+        waiting = self.new('--parent', 'root', '--depends', 'N005@1')
+        busy, busy_token = self.new('--parent', 'root', '--depends', 'N005@1', '--claim', 'tester').split()
+        token = self.claim('N005')
+        first = self.draft('first.md', 'The first finding.')
+        self.assertIn('no earlier result', self.run_cli('finish', 'N005', '--claim', token, '--draft', first,
+                                                        '--material', ok=False))
+        self.assertEqual(self.run_cli('finish', 'N005', '--claim', token, '--draft', first), 'N005@1 RESOLVED (cycle 1)')
+        self.assertIn('Revision: 1', (self.root/'nodes/N005.md').read_text())
+        self.assertFalse((self.root/'.handoff/history/N005@1.md').exists())  # no empty scaffold archived
+        self.assertIn('Status: READY', (self.root/f'nodes/{waiting}.md').read_text())  # it relied on nothing
+        self.assertIn('1. N005@1: The first finding.', (self.root/'log.md').read_text())
+        # A consumer being worked on is told, because it may have planned around the gap.
+        args = ('finish', busy, '--claim', busy_token, '--draft', self.draft('busy.md', 'Uses it.'))
+        self.assertIn('N005@1 recorded its first result', self.run_cli(*args, ok=False))
+        self.run_cli(*args, '--reconciled')
+        # Revising the result is the change consumers are protected against.
+        token = self.claim('N005', '--reopen')
+        self.assertIn('N005@2 RESOLVED', self.run_cli('finish', 'N005', '--claim', token, '--draft',
+                                                      self.draft('second.md', 'A corrected finding.')))
+        self.assertIn('The first finding.', (self.root/'.handoff/history/N005@1.md').read_text())
+        for consumer in (waiting, busy):
+            self.assertIn('Status: NEEDS_REVIEW', (self.root/f'nodes/{consumer}.md').read_text())
+
+    def test_provisional_result_is_revised_like_any_other(self):
+        token = self.claim('N005')
+        self.run_cli('finish', 'N005', '--claim', token, '--status', 'READY',
+                     '--draft', self.draft('p.md', 'Provisionally, the claim holds.'))
+        self.assertIn('Revision: 1', (self.root/'nodes/N005.md').read_text())
+        token = self.claim('N005')
+        self.assertIn('N005@2 RESOLVED', self.run_cli('finish', 'N005', '--claim', token,
+                                                      '--draft', self.draft('r.md', 'The claim fails.')))
+
+    def test_parent_resolves_only_after_integrating_its_children(self):
+        parent = self.new('--parent', 'root')
+        kept, dropped = self.new('--parent', parent), self.new('--parent', parent)
+        token = self.claim(parent)
+        summary = self.draft('integration.md', 'The kept child settles the question.')
+        resolve = ('finish', parent, '--claim', token, '--draft', summary)
+        refused = self.run_cli(*resolve, ok=False)
+        for text in (f'child {kept} is READY', f'child {dropped} is READY', 'as WAITING', 'draft retained'):
+            self.assertIn(text, refused)
+        waiting = self.draft('waiting.md', self.BODY.replace('Read the source.', 'Integrate the children.'))
+        self.run_cli('finish', parent, '--claim', token, '--draft', waiting, '--status', 'WAITING')
+        child = self.claim(kept)
+        self.run_cli('finish', kept, '--claim', child, '--draft', self.draft('k.md', 'Kept finding.'))
+        self.run_cli('set', dropped, '--status', 'RETIRED', '--reason', 'Not needed once the kept child landed.')
+        self.run_cli('set', parent, '--status', 'READY', '--reason', 'Children have landed.')
+        token = self.claim(parent)
+        resolve = ('finish', parent, '--claim', token, '--draft', summary)
+        self.assertIn(f'child {kept} is RESOLVED and not a declared premise: integrate its result and declare {kept}@1',
+                      self.run_cli(*resolve, ok=False))
+        self.assertIn(f'{parent}@1 RESOLVED', self.run_cli(*resolve, '--depends', f'{kept}@1'))  # retired child ignored
+        # A resolved parent takes no new children, by creation or by move.
+        self.assertIn(f'{parent} is RESOLVED', self.new('--parent', parent, ok=False))
+        self.assertIn(f'with {parent}@1 as a premise',
+                      self.run_cli('set', 'N005', '--parent', parent, '--reason', 'Same topic.', ok=False))
+        self.assertIn('Parent: root', (self.root/'nodes/N005.md').read_text())
+        # The declared child is now protected: revising it flags the parent.
+        child = self.claim(kept, '--reopen')
+        self.assertIn(f'check {parent}', self.run_cli('finish', kept, '--claim', child,
+                                                      '--draft', self.draft('k2.md', 'Revised finding.')))
+        self.assertIn('Status: NEEDS_REVIEW', (self.root/f'nodes/{parent}.md').read_text())
+        review = self.claim(parent)
+        self.assertIn(f'{parent}@1 RESOLVED', self.run_cli('finish', parent, '--claim', review, '--repin',
+                      'The revision leaves the integration unchanged.', '--depends', f'{kept}@2'))
+
+    def test_child_that_uses_its_parent_result_must_move_beside_it(self):
+        parent = self.new('--parent', 'root')
+        audit = self.new('--parent', parent, '--depends', f'{parent}@1')
+        token = self.claim(parent)
+        summary = self.draft('p.md', 'The parent finding.')
+        self.assertIn(f'consumer of {parent} rather than part of it: move it beside {parent} with '
+                      f'node set {audit} --parent root',
+                      self.run_cli('finish', parent, '--claim', token, '--draft', summary, ok=False))
+        self.run_cli('finish', parent, '--claim', token, '--draft', summary, '--status', 'WAITING')
+        self.run_cli('set', audit, '--parent', 'root', '--reason', 'It audits the parent result.')
+        self.run_cli('set', parent, '--status', 'READY', '--reason', 'No children left.')
+        token = self.claim(parent)
+        self.run_cli('finish', parent, '--claim', token, '--draft', summary)
+        token = self.claim(audit)
+        self.run_cli('finish', audit, '--claim', token, '--draft', self.draft('a.md', 'No gap found.'))
+
+    def resolved_parent_with_retired_child(self):
+        parent = self.new('--parent', 'root')
+        kept, dropped = self.new('--parent', parent), self.new('--parent', parent)
+        token = self.claim(kept)
+        self.run_cli('finish', kept, '--claim', token, '--draft', self.draft('k.md', 'Kept finding.'))
+        self.run_cli('set', dropped, '--status', 'RETIRED', '--reason', 'Not needed.')
+        consumer = self.new('--parent', 'root', '--depends', f'{parent}@1')
+        token = self.claim(parent)
+        self.run_cli('finish', parent, '--claim', token, '--depends', f'{kept}@1',
+                     '--draft', self.draft('p.md', 'Integrated.'))
+        return parent, kept, dropped, consumer
+
+    def test_reviving_a_retired_child_flags_the_parent_that_left_it_out(self):
+        parent, kept, dropped, consumer = self.resolved_parent_with_retired_child()
+        token = self.claim(dropped, '--reopen')
+        out = self.run_cli('finish', dropped, '--claim', token, '--draft', self.draft('d.md', 'It mattered after all.'))
+        self.assertIn(f'check {parent}, {consumer}', out)
+        for nid in (parent, consumer):
+            self.assertIn('Status: NEEDS_REVIEW', (self.root/f'nodes/{nid}.md').read_text())
+        self.assertIn(f'Child {dropped} was resolved after this result, which does not integrate it. '
+                      f'Integrate it and declare {dropped}@1', (self.root/f'nodes/{parent}.md').read_text())
+        token = self.claim(parent)
+        self.assertIn(f'{parent}@2 RESOLVED', self.run_cli('finish', parent, '--claim', token, '--depends',
+                      f'{kept}@1, {dropped}@1', '--draft', self.draft('p2.md', 'Integrated both.')))
+
+    def test_child_that_uses_its_parent_through_another_node_is_named_with_the_route(self):
+        parent = self.new('--parent', 'root')
+        beside = self.new('--parent', 'root', '--depends', f'{parent}@1')
+        child = self.new('--parent', parent, '--depends', f'{beside}@1')
+        token = self.claim(parent)
+        refused = self.run_cli('finish', parent, '--claim', token, '--draft', self.draft('p.md', 'X.'), ok=False)
+        self.assertIn(f"child {child} uses {parent}'s result ({child} → {beside} → {parent})", refused)
+
+    def test_claimed_child_points_to_its_claimant_not_to_retirement(self):
+        parent = self.new('--parent', 'root')
+        child = self.new('--parent', parent)
+        self.claim(child)
+        token = self.claim(parent)
+        refused = self.run_cli('finish', parent, '--claim', token, '--draft', self.draft('p.md', 'X.'), ok=False)
+        self.assertIn(f'child {child} is claimed: let its claimant finish it', refused)
+        self.assertNotIn('retire', refused.split(f'child {child}')[1].split(';')[0])
+
+
+    def test_review_flag_from_further_upstream_can_be_cleared_with_current_pins(self):
+        parent, kept, _, consumer = self.resolved_parent_with_retired_child()
+        token = self.claim(consumer)
+        self.run_cli('finish', consumer, '--claim', token, '--draft', self.draft('c.md', 'Builds on the parent.'))
+        token = self.claim(kept, '--reopen')
+        self.assertIn(f'check {parent}, {consumer}', self.run_cli('finish', kept, '--claim', token,
+                      '--draft', self.draft('k2.md', 'Corrected finding.')))
+        review = self.claim(parent)
+        self.run_cli('finish', parent, '--claim', review, '--repin', 'Combined answer unchanged.', '--depends', f'{kept}@2')
+        # The parent kept its revision, so the consumer's pin never moved; its review still goes through.
+        review = self.claim(consumer)
+        self.assertIn(f'{consumer}@1 RESOLVED', self.run_cli('finish', consumer, '--claim', review, '--repin',
+                      'The parent result it uses did not change.', '--depends', f'{parent}@1'))
+        self.assertIn('Premises checked; no pinned revision changed. The parent result it uses did not change.',
+                      (self.root/f'nodes/{consumer}.md').read_text())

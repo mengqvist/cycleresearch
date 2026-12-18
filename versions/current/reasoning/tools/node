@@ -105,6 +105,16 @@ def issue_id(root):
     return f'N{issued:03d}', {ISSUED: json.dumps({'last': issued}) + '\n'}
 
 
+def open_parent(parent, nodes):
+    """Refuse a RESOLVED parent: its result is settled and cannot integrate a new child."""
+    target = nodes.get(parent)
+    if target and target.status == 'RESOLVED':
+        raise ValueError(f'{parent} is RESOLVED, so its result cannot integrate a new child. '
+                         f'To check or extend its finding, put the node beside it (--parent {target.parent}) '
+                         f'with {parent}@{target.revision} as a premise; to rework {parent} itself, '
+                         f'claim it with --reopen first')
+
+
 def new(root, a, nodes, claims):
     """Create a node from a body draft. The tool writes the title line and header."""
     title = ' '.join(a.title.split())
@@ -113,6 +123,7 @@ def new(root, a, nodes, claims):
     body = a.draft.read_text().strip()
     if not body.startswith('## '):
         raise ValueError('the draft holds the node body only; start it with "## Task and local context"')
+    open_parent(a.parent, nodes)
     nid, writes = issue_id(root)
     text = (f'# {nid} — {title}\nStatus: {a.status}\nRevision: 1\nParent: {a.parent}\n'
             f'Depends on: {a.depends or "none"}\n\n{body}\n')
@@ -152,6 +163,7 @@ def set_node(root, a, n, source, nodes, claims):
         changes['Status'] = a.status
         notes.append(f'status {n.status} → {a.status}')
     if a.parent and a.parent != n.parent:
+        open_parent(a.parent, nodes)
         changes['Parent'] = a.parent
         notes.append(f'parent {n.parent} → {a.parent}')
     if not changes:
@@ -396,9 +408,11 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
         if before.keys() != after.keys() or None in before.values():
             raise ValueError('--repin must retain the same previously pinned premises; use a draft to change the evidential basis')
         changes = [f'{d}@{old} → @{after[d]}' for d, old in before.items() if after[d] != old]
-        if not changes:
+        if not changes and c['original'] != 'NEEDS_REVIEW':
             raise ValueError('--repin requires at least one changed revision pin')
-        review_note = ', '.join(changes) + '. ' + reason
+        # A node flagged because something further upstream changed can have
+        # current pins; its review still records that the premises were checked.
+        review_note = (', '.join(changes) or 'Premises checked; no pinned revision changed') + '. ' + reason
         candidate = candidate.rstrip() + f'\n\n## Premise review (cycle {used})\n{review_note}\n'
     for d, pin in proposed.depends:
         target = nodes.get(d)
@@ -416,12 +430,29 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
             raise ValueError(f'{d} is being reconciled; finish that review first')
     if lint.errors:
         raise ValueError('\n'.join(msg for level, _, msg in lint.items if level == 'ERROR'))
+    if a.status == 'RESOLVED':
+        # A RESOLVED parent accounts for every child: finished, and declared as a premise.
+        unintegrated = [problem for _, problem in tree.integration_problems(proposed, nodes)]
+        if unintegrated:
+            raise ValueError(f'{n.id} cannot be RESOLVED until its result integrates its children; '
+                             + '; '.join(unintegrated) + '. --depends gives the full premise list. '
+                             f'Until then, finish {n.id} as WAITING; draft retained')
     old_result = n.sections.get('result', '')
+    # A revision is a version of the result. Recording the first one keeps the
+    # node at its current revision: no consumer can have relied on an empty result.
+    first = not tree.has_content(old_result)
+    if first and a.material:
+        raise ValueError(f'{n.id} has no earlier result to revise; leave out --material')
     changed = proposed.sections.get('result', '') != old_result
-    material = a.material or (proposed.depends != n.depends and not reviewing) or (changed and not a.editorial)
+    material = not first and (a.material or (proposed.depends != n.depends and not reviewing) or (changed and not a.editorial))
     rev = n.revision + int(material)
     writes = {f'nodes/{n.id}.md': headers(candidate, Revision=rev)}
     reviews = []
+    if first and tree.has_content(proposed.sections.get('result', '')):
+        # A consumer being worked on now may have planned around the missing result.
+        for dependent, other in claims.items():
+            if dependent != n.id and n.id in dict(other['pins']):
+                other['changes'].append(f'{n.id}@{rev} recorded its first result')
     if material:
         archive = f'.handoff/history/{n.id}@{n.revision}.md'
         if (root / archive).exists():
@@ -435,6 +466,25 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
             elif target.status not in {'RETIRED', 'NEEDS_REVIEW'}:
                 path = f'nodes/{dependent}.md'
                 writes[path] = headers(review_handoff((root / path).read_text(), target), Status='NEEDS_REVIEW')
+            reviews.append(dependent)
+    parent = nodes.get(proposed.parent)
+    if (a.status == 'RESOLVED' and parent and parent.status == 'RESOLVED' and n.id not in dict(parent.depends)
+            and not tree.premise_route(proposed, parent.id, nodes)):
+        # A child resolved under a parent that never integrated it, such as a revived
+        # retired child: the parent's result no longer accounts for its children.
+        for dependent in [parent.id, *consumers(nodes, parent.id)]:
+            if dependent in reviews or dependent == n.id:
+                continue
+            if dependent in claims:
+                claims[dependent]['changes'].append(f'{parent.id} has a newly resolved child {n.id}')
+            elif nodes[dependent].status not in {'RETIRED', 'NEEDS_REVIEW'}:
+                path = f'nodes/{dependent}.md'
+                text = headers(review_handoff((root / path).read_text(), nodes[dependent]), Status='NEEDS_REVIEW')
+                if dependent == parent.id:  # its pins are all current, so say why
+                    text = text.rstrip() + (f'\n\n## Change note (cycle {used})\nStatus RESOLVED → NEEDS_REVIEW. '
+                                            f'Child {n.id} was resolved after this result, which does not integrate it. '
+                                            f'Integrate it and declare {n.id}@{rev}, or retire {n.id}.\n')
+                writes[path] = text
             reviews.append(dependent)
     default_summary = review_note if reviewing else proposed.sections.get('result' if a.status == 'RESOLVED' else 'next operation')
     summary = ' '.join((a.summary or default_summary or a.status).split()[:40])
