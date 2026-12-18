@@ -223,6 +223,9 @@ class HandoffTests(unittest.TestCase):
         p = self.root/'nodes/N005.md'
         p.write_text(p.read_text()+'\nA concurrent manual edit.\n')
         self.assertIn('edited directly during the claim', self.run_cli(*args, ok=False))
+        check = subprocess.run([sys.executable, TOOL, '--root', self.root, '--check'], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0)  # only the claimant has to act on it
+        self.assertIn('WARN  N005: changed outside the node tool; its claimant should run node restore N005', check.stdout)
         self.claim('N003')  # a claimant's direct edit does not block other agents
         self.assertIn('restored; the edited file is saved at .handoff/outside/N005.1.md', self.run_cli('restore', 'N005'))
         self.run_cli('finish', 'N005', '--claim', token, '--draft', self.root/'.handoff/outside/N005.1.md')

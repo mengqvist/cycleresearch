@@ -15,7 +15,7 @@ reasoning/
 ├── map.md                # Starting map, including the budget line
 └── tools/
     ├── tree.py           # Validates nodes and generates the map and graph
-    ├── node              # The only writer of node files: new, set, show, related, claim, finish
+    ├── node              # The only writer of node files: new, claim, finish, set, restore, show, related
     ├── handoff_store.py  # Crash-safe file updates and recovery for node
     ├── README.md         # Command reference and handoff examples
     └── tests/            # Tool regression tests
@@ -69,7 +69,7 @@ For a later session:
 
 ## Run one agent or several
 
-Agents write prose; the `reasoning/tools/node` commands write every node file and keep the tree consistent. That holds whether an agent works alone, beside other sessions, or as a subagent. `new` creates a node, `claim` reserves one so no other agent takes it, `finish` records the result, flags dependent findings for review, logs the cycle and updates the map, and `set` flags, retires or moves a node. `show` and `related` are read-only: the context for a node, and its neighbours up and down the tree. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
+Agents write prose; the `reasoning/tools/node` commands write every node file and keep the tree consistent. That holds whether an agent works alone, beside other sessions, or as a subagent. `new` creates a node, and with `--claim` reserves it at once; `claim` reserves an existing one so no other agent takes it; `finish` records the result, flags dependent findings for review, logs the cycle and updates the map; and `set` flags, retires or moves a node. `show` and `related` are read-only: the context for a node, and its neighbours up and down the tree. The tool also notices a node file edited any other way and refuses further changes until `restore` undoes the edit, keeping the edited text for reuse. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
 
 Start every session from the same folder on one machine. Keep the whole investigation there, including the hidden `reasoning/.handoff/` folder, and not on a network drive or in a synced folder. [Tool guide](reasoning/tools/README.md#working-on-a-node-across-sessions)
 
