@@ -68,11 +68,7 @@ For a later session:
 
 ## Run one agent or several
 
-An agent working alone edits node files directly and runs `tree.py` after each cycle.
-
-Several agents can share one investigation: sessions running side by side on the same repository, or one session that sends out subagents. Then every agent uses the `reasoning/tools/node` commands. `show` collects the context for a node, `claim` reserves it so no other agent takes the same one, and `finish` records the result, flags dependent findings for review, logs the cycle, and updates the map. An agent switches to these commands on its own when it sends out subagents. For sessions side by side, tell each one in its starting prompt, for example:
-
-> Another session is working on this investigation at the same time. Use the `reasoning/tools/node` commands for every node you work on, and claim nodes as `session-b`.
+Every agent works through the `reasoning/tools/node` commands, whether it is alone, runs beside other sessions, or was sent out as a subagent. `show` collects the context for a node, `claim` reserves it so no other agent takes the same one, and `finish` records the result, flags dependent findings for review, logs the cycle, and updates the map. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
 
 Start every session from the same folder on one machine. Keep the whole investigation there, including the hidden `reasoning/.handoff/` folder, and not on a network drive or in a synced folder. [Tool guide](reasoning/tools/README.md#working-on-a-node-across-sessions)
 
@@ -85,7 +81,7 @@ Start every session from the same folder on one machine. Keep the whole investig
 | What changed over time? | `reasoning/log.md` for a short entry per cycle and `reasoning/reviews.md` for decisions made at structural reviews. |
 | Which conclusions depend on a result? | `reasoning/graph.md`. Solid arrows connect parents to children. Dashed arrows connect a premise to the node that used it, labeled with the revision used. |
 
-Once the first node exists, run the following command from the target repository root to validate the nodes, refresh the tree and queue in the map, and write the graph. The agent runs it after each manually recorded cycle. Managed `node finish` performs this update as part of the handoff. Add `--check` for a read-only validation.
+Once the first node exists, run the following command from the target repository root to validate the nodes, refresh the tree and queue in the map, and write the graph. `node finish` performs this update at the end of every cycle. The agent runs the script itself after editing nodes outside a finish, such as when it creates new ones. Add `--check` for a read-only validation.
 
 ```bash
 uv run python reasoning/tools/tree.py

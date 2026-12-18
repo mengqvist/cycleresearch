@@ -119,7 +119,7 @@ For example, with Claude Code on Linux:
 
 By default, `run` builds the image, mounts the target repository at `/workspace`, syncs its Python dependencies, and opens an interactive agent session. Give the agent the starting prompt from your chosen workflow, or ask it to begin the investigation described in your project files. Files it creates in the mounted repository remain there after the session exits.
 
-To run two sessions side by side on the same investigation, start the launcher again from the same folder in a second terminal, after the first session has finished `uv sync`. The workflow’s setup guide explains what to tell each session.
+To run two sessions side by side on the same investigation, start the launcher again from the same folder in a second terminal, after the first session has finished `uv sync`. In the current workflow, each session claims the nodes it works on, so you don't need to tell them about each other.
 
 ---
 
