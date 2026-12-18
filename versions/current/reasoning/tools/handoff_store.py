@@ -1,4 +1,4 @@
-"""Short-lived POSIX directory lock and replayable file replacements."""
+"""Replayable file replacements for the node tool. The lock is tree.workspace_lock."""
 import hashlib
 import json
 import os

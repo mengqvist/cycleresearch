@@ -316,7 +316,7 @@ def main():
         else:
             budget = BUDGET.search(map_text)
             if not budget:
-                raise ValueError('missing map budget line (N of 500 cycles used; last structural review: cycle R)')
+                raise ValueError("missing map budget line: a plain line 'N of B cycles used; last structural review: cycle R'")
             if a.cmd == 'claim':
                 claim(root, a, n, source, claims, map_text, budget)
             else:

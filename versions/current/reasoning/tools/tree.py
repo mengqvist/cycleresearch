@@ -286,7 +286,7 @@ def check(nodes: dict[str, Node], lint: Lint, cycle: int | None) -> None:
             elif cycle is not None and n.lease > max(1, cycle):
                 lint.error(n.id, f"lease is from future cycle {n.lease} (current cycle {cycle})")
             elif cycle is not None and cycle - n.lease > LEASE_MAX_AGE:
-                lint.warn(n.id, f"lease from cycle {n.lease} is {cycle - n.lease} cycles old - revert to READY at review")
+                lint.warn(n.id, f"lease from cycle {n.lease} is {cycle - n.lease} cycles old - if its owner is gone, take it over with node claim --reclaim (node show gives the generation)")
         elif n.lease is not None:
             lint.error(n.id, f"has a Lease line but status is {n.status} - clear the lease")
 
