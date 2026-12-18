@@ -6,7 +6,7 @@ Every version ships instructions for both agents: `CLAUDE.md` for Claude Code an
 
 ## v0.3 (current) — Node-based research with a generated map
 
-The current workflow keeps status, revisions, and dependencies in each node's header. After each cycle, `tree.py` uses those headers to update the map and dependency graph and flag inconsistencies. The agent records a structural review every ten cycles.
+The current workflow keeps status, revisions, and dependencies in each node's header. After each cycle, the tools use those headers to update the map and dependency graph and flag inconsistencies. The agent records a structural review every ten cycles.
 
 Every cycle goes through the `node` tool: the agent claims a node so no other agent takes the same one, and finishing it records the result, its effect on dependent findings, and the cycle count in one step. Several agents can therefore work on one investigation at once, as sessions running side by side or as subagents sent out by one session, without being told about each other. [Project setup](current/README.md) · [Claude instructions](current/CLAUDE.md) · [Codex instructions](current/AGENTS.md)
 

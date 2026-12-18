@@ -15,8 +15,8 @@ reasoning/
 ├── map.md                # Starting map, including the budget line
 └── tools/
     ├── tree.py           # Validates nodes and generates the map and graph
-    ├── node              # Executable for showing, claiming, and finishing nodes
-    ├── handoff_store.py  # Locking and recovery for node
+    ├── node              # Executable for issuing IDs and showing, claiming, and finishing nodes
+    ├── handoff_store.py  # Crash-safe file updates and recovery for node
     ├── README.md         # Command reference and handoff examples
     └── tests/            # Tool regression tests
 ```
