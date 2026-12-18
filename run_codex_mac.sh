@@ -3,7 +3,11 @@ set -euo pipefail
 
 IMAGE_NAME="${IMAGE_NAME:-cycleresearch-codex}"
 CONFIG_VOLUME="${CONFIG_VOLUME:-cycleresearch-codex-config}"
-CODEX_VERSION="${CODEX_VERSION:-0.175.0}"
+CODEX_VERSION="${CODEX_VERSION:-0.179.0}"
+# Model and reasoning effort for `run`. Edit the defaults here, or set them for
+# one run. An empty value leaves the choice to Codex.
+CODEX_MODEL="${CODEX_MODEL-gpt-6.3-astra}"
+CODEX_REASONING_EFFORT="${CODEX_REASONING_EFFORT-high}"
 MODE="${1:-run}"
 
 NPM_PREFIX="/home/agent/.codex/npm-global"
@@ -97,13 +101,21 @@ case "$MODE" in
     ;;
 
   run)
-    echo "Starting autonomous Codex session..."
-    run_container 'uv sync && exec codex \
-      --model gpt-5.6-sol \
-      -C /workspace \
-      --ask-for-approval never \
-      --sandbox danger-full-access \
-      --config '\''projects={"/workspace"={trust_level="trusted"}}'\'''
+    CODEX_ARGS=(
+      -C /workspace
+      --ask-for-approval never
+      --sandbox danger-full-access
+      --config 'projects={"/workspace"={trust_level="trusted"}}'
+    )
+    if [[ -n "$CODEX_MODEL" ]]; then
+      CODEX_ARGS+=(--model "$CODEX_MODEL")
+    fi
+    if [[ -n "$CODEX_REASONING_EFFORT" ]]; then
+      CODEX_ARGS+=(--config "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
+    fi
+    echo "Starting autonomous Codex session (model ${CODEX_MODEL:-Codex default})..."
+    # printf %q quotes each argument so the container's bash receives it unchanged.
+    run_container "uv sync && exec codex $(printf '%q ' "${CODEX_ARGS[@]}")"
     ;;
 
   shell)
@@ -112,7 +124,8 @@ case "$MODE" in
 
   *)
     echo "Usage: ./run_codex_mac.sh [login|login-browser|status|version|run|shell]"
-    echo "Optional: PIDS_LIMIT (default 4096), MEMORY_LIMIT (e.g. 16g), CPU_LIMIT (e.g. 8)"
+    echo "Optional: CODEX_MODEL (default gpt-6.3-astra), CODEX_REASONING_EFFORT (default high), CODEX_VERSION"
+    echo "          PIDS_LIMIT (default 4096), MEMORY_LIMIT (e.g. 16g), CPU_LIMIT (e.g. 8)"
     exit 1
     ;;
 esac

@@ -7,7 +7,11 @@ DOCKERFILE="${DOCKERFILE:-$SCRIPT_DIR/Dockerfile.codex}"
 IMAGE_NAME="${IMAGE_NAME:-cycleresearch-codex}"
 CONFIG_VOLUME="${CONFIG_VOLUME:-cycleresearch-codex-home}"
 CACHE_VOLUME="${CACHE_VOLUME:-cycleresearch-codex-cache}"
-CODEX_VERSION="${CODEX_VERSION:-0.175.0}"
+CODEX_VERSION="${CODEX_VERSION:-0.179.0}"
+# Model and reasoning effort. Edit the defaults here, or set them for one run.
+# An empty value leaves the choice to Codex.
+CODEX_MODEL="${CODEX_MODEL-gpt-6.3-astra}"
+CODEX_REASONING_EFFORT="${CODEX_REASONING_EFFORT-high}"
 MODE="${1:-run}"
 shift || true
 
@@ -86,10 +90,10 @@ CODEX_COMMON_FLAGS=(
     # This trusts project-level Codex configuration found under /workspace.
     --config 'projects={"/workspace"={trust_level="trusted"}}'
 )
-if [[ -n "${CODEX_MODEL:-}" ]]; then
+if [[ -n "$CODEX_MODEL" ]]; then
     CODEX_COMMON_FLAGS+=(--model "$CODEX_MODEL")
 fi
-if [[ -n "${CODEX_REASONING_EFFORT:-}" ]]; then
+if [[ -n "$CODEX_REASONING_EFFORT" ]]; then
     CODEX_COMMON_FLAGS+=(
         --config "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\""
     )
@@ -110,11 +114,6 @@ case "$MODE" in
     login)
         echo "Starting device-code login. Credentials stay in Docker volume: $CONFIG_VOLUME"
         run_interactive codex login --device-auth
-        ;;
-
-    login-browser)
-        echo "Starting browser callback login. Device-code login is usually easier in Docker."
-        run_interactive codex login
         ;;
 
     status)
@@ -173,7 +172,7 @@ case "$MODE" in
 
     *)
         cat >&2 <<USAGE
-Usage: $0 [login|login-browser|status|doctor|version|run|safe|exec|exec-safe|shell]
+Usage: $0 [login|status|doctor|version|run|safe|exec|exec-safe|shell]
 
   login         Sign in using device-code authentication.
   run           Interactive autonomous mode; Docker is the external sandbox.
@@ -181,11 +180,12 @@ Usage: $0 [login|login-browser|status|doctor|version|run|safe|exec|exec-safe|she
   exec PROMPT   Non-interactive autonomous task.
   exec-safe     Non-interactive task with Codex workspace sandboxing.
   shell         Open a shell in the hardened container.
+  doctor        Print Codex's diagnostic report (install, sign-in, config, network).
 
 Environment overrides:
   CODEX_VERSION           Exact Codex CLI version to build (current: $CODEX_VERSION).
-  CODEX_MODEL=...         Optional model override.
-  CODEX_REASONING_EFFORT=high|xhigh
+  CODEX_MODEL=...         Model (current default: $CODEX_MODEL; empty = Codex default).
+  CODEX_REASONING_EFFORT=high|xhigh  Effort (current default: $CODEX_REASONING_EFFORT; empty = Codex default).
   CODEX_SEARCH=1          Enable Codex's native web-search tool.
   SKIP_UV_SYNC=1          Do not run uv sync before agent sessions.
   NO_BUILD=1              Reuse the already-built image.

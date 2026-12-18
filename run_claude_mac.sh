@@ -4,6 +4,10 @@ set -euo pipefail
 IMAGE_NAME="cycleresearch-claude"
 CONFIG_VOLUME="cycleresearch-claude-config"
 CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.340}"
+# Model and effort for `run`. Edit the defaults here, or set them for one run.
+# `opus` always means the latest Opus model.
+CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
+CLAUDE_EFFORT="${CLAUDE_EFFORT:-high}"
 MODE="${1:-run}"
 
 echo "Building Claude Code image (${CLAUDE_VERSION})..."
@@ -47,8 +51,8 @@ case "$MODE" in
     ;;
 
   run)
-    echo "Starting autonomous session..."
-    run_container 'uv sync && exec claude --model opus --effort xhigh --dangerously-skip-permissions'
+    echo "Starting autonomous session (model ${CLAUDE_MODEL}, effort ${CLAUDE_EFFORT})..."
+    run_container "uv sync && exec claude --model $(printf '%q' "$CLAUDE_MODEL") --effort $(printf '%q' "$CLAUDE_EFFORT") --dangerously-skip-permissions"
     ;;
 
   shell)
@@ -61,7 +65,8 @@ case "$MODE" in
 
   *)
     echo "Usage: ./run_claude_mac.sh [login|run|shell|version]"
-    echo "Optional: PIDS_LIMIT (default 4096), MEMORY_LIMIT (e.g. 16g), CPU_LIMIT (e.g. 8)"
+    echo "Optional: CLAUDE_MODEL (default opus), CLAUDE_EFFORT (default high), CLAUDE_VERSION"
+    echo "          PIDS_LIMIT (default 4096), MEMORY_LIMIT (e.g. 16g), CPU_LIMIT (e.g. 8)"
     exit 1
     ;;
 esac

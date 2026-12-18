@@ -21,4 +21,3 @@ dependencies = [
 ]
 
 # Add packages here as needed, then run: uv sync
-# For dev tools: uv sync --extra dev

@@ -16,3 +16,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Lock file of the template pyproject.toml; each target repository keeps its own
+uv.lock
