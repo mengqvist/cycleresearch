@@ -1,12 +1,15 @@
 # Long Division for Thinking
 
+> **Archived workflow (v0.2).** For new investigations, use the [current workflow](../current/README.md).
+> This version ships `CLAUDE.md` for Claude Code and `AGENTS.md` for Codex; they hold the same protocol.
+
 A protocol for running a long investigation across many short agent sessions.
 
 The premise comes from long division. You can multiply two large numbers you could never
 hold in your head, because the method breaks the problem into steps that are each
 locally obvious, and the paper holds the state between them. Three properties make that
 work: state is external, the next operation is obvious without reconstructing everything
-above it, and the whole thing is interruptible. This repository applies the same idea to
+above it, and the whole thing is interruptible. This workflow applies the same idea to
 research questions, with files as the paper and agents as the arithmetic.
 
 What long division also has, and research does not, is a guaranteed decomposition and a
@@ -30,7 +33,8 @@ documents being stuck in more detail.
 ## Layout
 
 ```text
-CLAUDE.md               The protocol. The agent reads this every session.
+CLAUDE.md               The protocol for Claude Code. The agent reads this every session.
+AGENTS.md               The same protocol for Codex.
 reasoning/
   question.md           Root question, scope, success condition, budget
   map.md                Current picture, main branches, ready work, budget
@@ -49,8 +53,8 @@ Everything you do is before the first cycle. Budget an hour or so, most of it on
 **1. Check the fit.** See the section above. If there is no way to tell a right answer
 from a plausible one, stop here.
 
-**2. Put the files in place.** Copy `CLAUDE.md` to the root of the repository the work
-happens in. Create `reasoning/nodes/` and
+**2. Put the files in place.** Copy `CLAUDE.md` (Claude Code), `AGENTS.md` (Codex), or both
+to the root of the repository the work happens in. Create `reasoning/nodes/` and
 `reasoning/evidence/`. The agent creates everything else as it goes.
 
 **3. Get your baseline numbers.** You need roughly where things stand before you can set
@@ -124,13 +128,13 @@ Out of scope unless a node shows a conclusion depends on it: <the rest>
 ### Kickoff prompt
 
 ```
-Read CLAUDE.md and reasoning/question.md. Read reasoning/map.md if it exists, or start the map.
+Read the project instructions and reasoning/question.md. Read reasoning/map.md if it exists, or start the map.
 Create N001 as question.md describes if it does not exist, then begin cycling.
 Work continuously until the budget is exhausted or the success condition is met.
 ```
 
-Keep it this short. Anything that needs saying belongs in `CLAUDE.md`, where every
-future session will see it — a kickoff prompt is read once and then lost. Do not approve
+Keep it this short. Anything that needs saying belongs in the project instructions
+(`CLAUDE.md` or `AGENTS.md`), where every future session will see it — a kickoff prompt is read once and then lost. Do not approve
 a plan before the agent starts: the protocol's selection rule is better than a plan made
 before any evidence exists.
 
@@ -182,10 +186,10 @@ inheriting a mistake.
 quietly violated.
 
 **Give it levers.** The most valuable section in practice. Name the variables that
-separate one candidate fault from another — in the AGADIR case, pH separates charge
-populations, length separates the distance model, temperature separates screening from
-everything else. Tuning against an aggregate metric defeats itself; tuning against
-orthogonal levers does not. Say that when a change improves one lever and degrades
+separate one candidate fault from another: for each candidate, an input or condition you
+can vary that exercises that part of the system and leaves the others largely unchanged.
+Tuning against an aggregate metric defeats itself; tuning against orthogonal levers does
+not. Say that when a change improves one lever and degrades
 another, that pair is the compensating pair and should be recorded rather than chosen
 between.
 

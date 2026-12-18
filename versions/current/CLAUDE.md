@@ -25,13 +25,15 @@ If you needed a file the node did not name, add it to **Required context** and c
 Keep the investigation under `reasoning/`:
 
 ```text
-question.md     Root question, scope, success condition, budget
+question.md     Root question, scope, success condition
 map.md          Current picture, work queue, pending updates
 nodes/N001.md   Bounded questions, tests, calculations, integration tasks
 log.md          Compact audit trail; read at structural review
 reviews.md      Structural review records, newest last
 graph.md        Generated dependency graph for the owner; not read by agents
 tools/tree.py   Generates the tree and queue in map.md from node headers, and lints
+tools/node      Shows, claims and finishes nodes when several agents work at once
+.handoff/       Claim records and node history kept by tools/node; never edit by hand
 evidence/       Sources, code, outputs
 hypotheses.md   Optional index of competing explanations
 synthesis.md    Written at the end, not maintained during the work
@@ -43,7 +45,7 @@ Keep `question.md` and `map.md` short — the map should stay under a page, with
 
 ## 3. The question
 
-In `question.md`, record the original question and current formulation; scope, material definitions, assumptions, and relevant baseline; the success condition, meaning what a satisfactory answer must establish; and the total investigation budget of 500 cycles.
+In `question.md`, record the original question and current formulation; scope, material definitions, assumptions, and relevant baseline; and the success condition, meaning what a satisfactory answer must establish. The investigation budget is 500 cycles. It is set here, not in `question.md`.
 
 Clarify enough to begin useful work. Create the smallest useful decomposition and one executable node. Do not design the whole investigation in advance.
 
@@ -61,7 +63,7 @@ A cycle is one bounded attempt, including an inconclusive one or a decomposition
 
 **Work.** Perform the next operation. Answer, test, decompose, challenge an assumption, or change representation as useful. Preserve decisive evidence and reproducible calculations in `evidence/`, including the command that produced them. Keep consequential failed tests. Distinguish four kinds of claim, and preserve that distinction across cycles: source-backed findings, deductions drawn from them, provisional assumptions, and unverified recollection. A finding verified in an earlier cycle stays usable on its recorded provenance and needs no rereading — recency is not what makes a claim reliable. But the next agent cannot reconstruct which kind a sentence is if you do not say so when you write it.
 
-**Record.** Write the result, including how it could be wrong. Update the parent and any consumers per section 7. Update the **Current picture** in `map.md` when the answer or its major uncertainty has changed. After recording the result, check whether it changes which operation deserves the next cycle. If it does, update **Next up** and say what made that operation worth doing now. Every log line states its implication for the root question, and "none yet — this supplies the input N016 needs" is a legitimate implication. A run of cycles whose implication lines say nothing at all is the signal that the work has gone into structure rather than findings. Last, run `uv run python reasoning/tools/tree.py` to regenerate the tree and queue, and fix every lint error it reports before handing off; the next agent sees any you leave.
+**Record.** Write the result, including how it could be wrong. Update the parent and any consumers per section 7. Update the **Current picture** in `map.md` when the answer or its major uncertainty has changed. After recording the result, check whether it changes which operation deserves the next cycle. If it does, update **Next up** and say what made that operation worth doing now. Every log line states its implication for the root question, and "none yet — this supplies the input N016 needs" is a legitimate implication. A run of cycles whose implication lines say nothing at all is the signal that the work has gone into structure rather than findings. Last, run `uv run python reasoning/tools/tree.py` to regenerate the tree and queue, and fix every lint error it reports before handing off; the next agent sees any you leave. With the handoff tool, `node finish` does this step.
 
 **Hand off.** Write the next operation now, while you still hold the context; this is the single highest-value thing you do in a cycle, and it is worthless if left until you are running out of room. The bar: an agent who reads only this node and the files it names must be able to execute it without guessing. "Continue investigating X" fails the bar. Name the action, the output it should produce, and the condition under which the agent should stop and escalate instead.
 
@@ -69,7 +71,7 @@ At budget exhaustion, synthesise what is known rather than silently extending. I
 
 **Keep going.** The owner is usually not present, so ending a turn is not a pause — it is the investigation stopping with budget and work left, and nobody will notice until much later. Do not stop to report progress, summarise, or ask whether to continue. Stop only when the success condition is met, the budget is exhausted, the owner's instructions say to pause, or every remaining task is blocked. A decision that belongs to the owner blocks only the work that depends on it: record it under **Owner decisions** in the map and carry on with anything it does not touch. While `IN_FLIGHT` work is outstanding, work another ready node rather than waiting for it.
 
-When the managed handoff tool is installed, sessions sharing an investigation use `reasoning/tools/node show ID` for the context packet and `node claim ID --owner SESSION` (using the same executable path) before dispatch. For new or revised findings, work in a separate draft and submit it with `node finish ID --claim TOKEN --draft FILE`. For a review that only updates pins, see section 7. Finish owns the revision, lease, propagation flags, cycle count, log entry and generated map/graph update. Coordinate manual edits to shared files and still write the interpretive summaries and structural reviews above. Inspect the owner and generation before explicitly reclaiming abandoned work. See [the handoff guide](reasoning/tools/README.md#working-on-a-node-across-sessions).
+Whenever more than one agent works on the investigation at once — the owner runs sessions side by side, or you send out subagents — every agent uses the managed handoff tool, and no one edits node headers by hand. Use it when the owner's prompt says another session is working, and when you are unsure. Use `reasoning/tools/node show ID` for the context packet and `node claim ID --owner NAME` (using the same executable path, with a different name for each session or subagent) before working on or dispatching a node. The claim sets the status to `IN_FLIGHT` and writes the lease. For new or revised findings, work in a separate draft and submit it with `node finish ID --claim TOKEN --draft FILE`. For a review that only updates pins, see section 7. Finish owns the revision, lease, propagation flags, cycle count, log entry and generated map/graph update. Coordinate manual edits to shared files and still write the interpretive summaries and structural reviews above. Inspect the owner and generation before explicitly reclaiming abandoned work. See [the handoff guide](reasoning/tools/README.md#working-on-a-node-across-sessions).
 
 ## 5. Node template
 
@@ -82,7 +84,7 @@ Revision: 1
 Parent: N008
 Depends on: N004@2
 Cycles: 14, 15          <- optional: cycles in which this node was worked
-Lease: cycle 16         <- only while IN_FLIGHT; delete on return
+Lease: cycle 16         <- only while IN_FLIGHT; node claim writes it
 
 ## Task and local context
 The specific question, essential definitions, and why the answer matters.
@@ -136,11 +138,11 @@ The header is the **only** place a node's status, revision, parent and dependenc
 
 Status is workflow, not confidence or truth. Those belong in the result.
 
-`IN_FLIGHT` is a lease, and the lease lives in the node, not in the map. Before dispatching, set the status to `IN_FLIGHT`, add a `Lease: cycle N` header line, and make sure `Depends on` shows the revisions the dispatched work is pinned to — all in the node itself, because that is where selection looks; a claim recorded only in the map will not stop another agent from picking the same node up. The returning cycle overwrites the lease with its result. At structural review, revert any node that has been `IN_FLIGHT` for more than five cycles to `READY` with a note of the abandoned attempt — an orphaned claim is otherwise invisible, and the node will sit unworked for the rest of the investigation.
+`IN_FLIGHT` is a lease, and the lease lives in the node, not in the map, because that is where selection looks; a claim recorded only in the map will not stop another agent from picking the same node up. `node claim` sets the status and writes the `Lease: cycle N` line. Before dispatching, make sure `Depends on` shows the revisions the dispatched work is pinned to. `node finish` replaces the lease with the result. At structural review, check any node that has been `IN_FLIGHT` for more than five cycles. If its owner is gone, take it over with `node claim ID --owner NAME --reclaim GENERATION` (`node show` gives the generation), then either work it or finish it with `--status READY` and a note of the abandoned attempt — an orphaned claim is otherwise invisible, and the node will sit unworked for the rest of the investigation.
 
 ## 6. Decompose, then integrate
 
-Create a child when the work is roughly one cycle's worth, independently executable, or reusable. Keep smaller steps inline. Before splitting, search for an existing node that already covers it. A node that is genuinely self-sufficient can be dispatched to a parallel agent; that is the practical test of whether its local context is complete. Write the `IN_FLIGHT` lease into the node before dispatching, never only into the map.
+Create a child when the work is roughly one cycle's worth, independently executable, or reusable. Keep smaller steps inline. Before splitting, search for an existing node that already covers it. A node that is genuinely self-sufficient can be dispatched to a parallel agent; that is the practical test of whether its local context is complete. Claim the node with `node claim` before dispatching, so the lease is in the node, never only in the map.
 
 Watch the shape of the tree as well as its content. When three or more nodes address the same sub-question, create the parent and re-point them at it, so that the integration argument has somewhere to live; a flat tree of nodes all parented to the root defers every integration to a single step at synthesis, which is where it is hardest to do well and easiest to fake. Re-point only nodes that are not `IN_FLIGHT` — a dispatched cycle is holding a copy of the header it was given, and changing its parent underneath it produces a conflicting write on return. Leave those at the root and re-point them once they land. If the map is already carrying named branches that no node represents, those branch names are the parents you are missing.
 
@@ -171,7 +173,7 @@ The map holds the present state of the investigation and nothing else: the past 
 - **Next up** — at most five lines, each a node ID and why it matters now. The order and the reason are judgement; which nodes are ready is not, and the Tree block already says it.
 - **Owner decisions** — open questions only the owner can settle, each with the work it blocks.
 - **Pending updates** — open propagation entries only. Delete an entry once it clears; the log already records it.
-- **Budget** — one line: use the format `N of 500 cycles used; last structural review: cycle R`.
+- **Budget** — one plain line, not a list item, starting with the number: `N of B cycles used; last structural review: cycle R`, where B is the budget from section 3. The tools read and update this line.
 
 Hand-written sections refer to nodes by ID but **never restate a status or revision**. That rule is what keeps the map consistent: a status written in two places will eventually disagree with itself, and the node header is the one that is kept current.
 

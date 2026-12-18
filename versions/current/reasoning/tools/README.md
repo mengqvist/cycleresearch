@@ -27,7 +27,7 @@ Sections accept free-form prose and additional headings. The checker does not re
 
 The READY list still reports workflow status, not permission to rely on every premise. Read its annotations. Explicit review work remains possible even when dependencies are unsettled.
 
-Initialization reuses an existing Tree heading. Ambiguous or incomplete generated markers are errors, so regeneration cannot silently overwrite unrelated manual content. These checks do not implement multi-file transactions, locking, or interruption recovery.
+Initialization reuses an existing Tree heading. Ambiguous or incomplete generated markers are errors, so regeneration cannot silently overwrite unrelated manual content. `tree.py` on its own does not implement multi-file transactions, locking, or interruption recovery; the `node` commands below add them.
 
 ## Working on a node across sessions
 

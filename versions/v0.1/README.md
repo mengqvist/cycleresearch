@@ -28,7 +28,7 @@ For Python experiments, list the project dependencies in `pyproject.toml`. If yo
 
 ## Start or resume the investigation
 
-Set the step budget in the comment at the top of `diary.md` if desired. The template starts with `<!-- BUDGET: 30 -->`. Leave the **Hypotheses** and **Session Log** sections for the agent to maintain. Launch Claude Code or Codex in the working copy. [Launcher instructions](../../README.md#three-ways-to-run)
+Set the step budget in the comment at the top of `diary.md` if desired. The template starts with `<!-- BUDGET: 30 -->`. Leave the **Hypotheses** and **Session Log** sections for the agent to maintain. Launch Claude Code or Codex in the working copy. [Launcher instructions](../../README.md#choose-how-to-run)
 
 On a fresh run, the agent reads the problem and diary, restates the question, and records its first hypothesis. Each experiment gets a numbered folder under `steps/` containing `run.py` and its output in `results.txt`. Each reasoning step gets a folder with a `reasoning.md` covering the question, argument, conclusion, and what would falsify it.
 

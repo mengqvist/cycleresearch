@@ -4,7 +4,7 @@ In long division, the work on the page tells you where to pick up the calculatio
 
 ## Set up the target repository
 
-The starter includes the agent instructions, tools, command reference, and regression tests.
+The starter is this folder, `versions/current/` in cycleresearch. It includes the agent instructions, tools, command reference, and regression tests.
 
 ```text
 README.md                 # Setup and first-run guide
@@ -24,7 +24,7 @@ If you work directly in a fresh copy of the starter, open `reasoning/question.md
 
 On the first run, the agent creates the map, log, and first node under `reasoning/nodes/`. It creates `reasoning/evidence/` when it saves evidence. To resume an existing investigation, use its existing `reasoning/` folder and the resume prompt below.
 
-For a single session, `tree.py` can run on its own. For multiple sessions writing to one investigation on a shared local POSIX filesystem, use the bundled `reasoning/tools/node` commands `show`, `claim`, and `finish`. The bundled tests are available for optional verification. [Tool guide](reasoning/tools/README.md)
+The bundled tests are available for optional verification. [Tool guide](reasoning/tools/README.md)
 
 ## Write the research question
 
@@ -48,12 +48,13 @@ Identify assumptions that still need testing.
 What result would answer the question? How will you check it?
 Describe what you could still conclude if the evidence is inconclusive.
 
-## Budget and optional first test
-Budget: 500 cycles. Review the investigation every 10 cycles.
+## Optional first test
 If you already have a first test in mind, describe it and the output you’d expect. Otherwise, let the agent choose one.
 ```
 
 In the parser example, a useful first task would save a failing input and identify the first missing record. A possible success condition would require an explanation of why that record disappears and a regression test covering the failing chunk boundary. That gives the first node a concrete job while leaving the cause open.
+
+The budget is not part of the question. The agent instructions set it to 500 cycles, with a structural review every ten. To change it, edit the number in section 3 of both `CLAUDE.md` and `AGENTS.md`. For an investigation that has already started, also change the second number in the **Budget** line of `reasoning/map.md`.
 
 ## Start or resume a run
 
@@ -64,6 +65,16 @@ Start your agent in the target repository root. For a fresh investigation, give 
 For a later session:
 
 > Read the project instructions, `reasoning/question.md`, and `reasoning/map.md`. Resolve any pending updates that affect the work, select a ready node, and resume from its next operation.
+
+## Run one agent or several
+
+An agent working alone edits node files directly and runs `tree.py` after each cycle.
+
+Several agents can share one investigation: sessions running side by side on the same repository, or one session that sends out subagents. Then every agent uses the `reasoning/tools/node` commands. `show` collects the context for a node, `claim` reserves it so no other agent takes the same one, and `finish` records the result, flags dependent findings for review, logs the cycle, and updates the map. An agent switches to these commands on its own when it sends out subagents. For sessions side by side, tell each one in its starting prompt, for example:
+
+> Another session is working on this investigation at the same time. Use the `reasoning/tools/node` commands for every node you work on, and claim nodes as `session-b`.
+
+Start every session from the same folder on one machine. Keep the whole investigation there, including the hidden `reasoning/.handoff/` folder, and not on a network drive or in a synced folder. [Tool guide](reasoning/tools/README.md#working-on-a-node-across-sessions)
 
 ## Follow the investigation
 
