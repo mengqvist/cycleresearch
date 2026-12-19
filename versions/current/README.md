@@ -57,7 +57,9 @@ If you already have a first test in mind, describe it and the output you’d exp
 
 In the parser example, a useful first task would save a failing input and identify the first missing record. A possible success condition would require an explanation of why that record disappears and a regression test covering the failing chunk boundary. That gives the first node a concrete job while leaving the cause open.
 
-The budget is not part of the question. The agent instructions set it to 500 cycles, with a structural review every ten. To change it, edit the number in section 3 of both `CLAUDE.md` and `AGENTS.md`, and the second number in the **Budget** line of `reasoning/map.md`.
+If the investigation draws on sources kept outside `reasoning/`, such as a folder of papers or data exports, list those folders in `reasoning/search-paths.txt`, one per line relative to the repository root. `node search` then covers them alongside the investigation's own files. It reads text only, so give each PDF a text layer, such as a `.txt` file beside it.
+
+The budget is not part of the question. It is 500 cycles, with a structural review every ten. To change it, edit the second number in the **Budget** line of `reasoning/map.md`; the tool counts cycles against that number.
 
 ## Start or resume a run
 
@@ -71,9 +73,15 @@ For a later session:
 
 ## Run one agent or several
 
-Agents write prose; the `reasoning/tools/node` commands write every node file and keep the tree consistent. That holds whether an agent works alone, beside other sessions, or as a subagent. Each node records the agent's judgement — open, done, assumed, blocked or retired — and which versions of the results and evidence files its own result was checked against. Whether a node is ready, waiting, needs review or is resolved is computed from those records whenever it is needed, so it never goes stale. `new` creates a node, including a conflict that disputes one result or records that several disagree, and a finding that states what settled results have established; `claim` reserves a node so no other agent takes it; `finish` records the result or a review, logs the cycle with the state changes it caused, and updates the map; `support` adds results to a finding's support; `set` blocks, retires or moves a node; and `synthesize` writes the answer. `show`, `related`, `known` and `search` are read-only: the context for a node with its state and standing, its neighbours up and down the tree, the findings by topic, and a ranked keyword search across everything the investigation has written. The tool also notices a node file edited any other way and refuses further changes until `restore` undoes the edit, keeping the edited text for reuse. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
+Agents write prose; the `reasoning/tools/node` commands write every node file and keep the tree consistent, whether an agent works alone, beside other sessions, or as a subagent. Each node records the agent's judgement — open, done, assumed, blocked or retired — and which versions of the results and evidence files its result was checked against. Whether a node is ready, waiting, needs review or is resolved is computed from those records whenever it is needed, so it never goes stale.
 
-Start every session from the same folder on one machine. Keep the whole investigation there, including the hidden `reasoning/.handoff/` folder, and not on a network drive or in a synced folder. [Tool guide](reasoning/tools/README.md#working-on-a-node-across-sessions)
+- **Work:** `new` creates a node; `claim` reserves it so no other agent takes it; `finish` records the result or a review, logs the cycle with the state changes it caused, and updates the map; `set` blocks, retires or moves a node.
+- **Knowledge and disputes:** `new --finding` records a finding, a statement of what settled results have established, and `support` adds results to it; `new --conflicts` disputes a result or records that several disagree; `synthesize` writes the answer.
+- **Reading:** `show` gives a node's context with its state and standing, `related` its neighbours, `known` the findings by topic, and `search` a ranked keyword search across everything the investigation has written. None of these change anything.
+
+The tool notices a node file edited any other way and refuses further changes until `restore` undoes the edit, keeping the edited text for reuse. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
+
+Start every session from the same folder on one machine. Keep the whole investigation there, including the hidden `reasoning/.handoff/` folder, and not on a network drive or in a synced folder. [Tool guide](reasoning/tools/README.md#commands)
 
 ## Follow the investigation
 
@@ -98,3 +106,5 @@ The script uses the Python standard library. With Python 3.10 or later installed
 Every ten cycles, or sooner if a premise fails or progress stalls, the agent reviews whether the work is moving the answer forward. Decisions that need your input appear under **Owner decisions** in the map. The agent can continue independent work while those decisions are open.
 
 When the question is answered, the budget runs out, or all useful work is blocked, the agent responsible for the overall answer writes `reasoning/synthesis.md` with `node synthesize`. Read it for the answer, its supporting findings and nodes, the assumptions and conflicts it depends on, and what remains open. The first line of the map's tree says whether the synthesis is still current and what its standing is. At an ordinary session pause, the map and the next operation in the selected node are the handoff.
+
+Once the question is answered, follow-on work such as a release, a paper or a new question the answer raised belongs in a new investigation with its own `question.md`, citing this one's findings, rather than in further versions of this question.

@@ -43,7 +43,7 @@ Keep `question.md` short. Detail accumulates in nodes, knowledge in findings. Us
 
 ## 3. The question
 
-In `question.md`, record the original question and current formulation; scope, material definitions, assumptions, and relevant baseline; and the success condition, meaning what a satisfactory answer must establish. The budget is 500 cycles unless the owner sets another; the tool counts them in the map.
+In `question.md`, record the original question and current formulation; scope, material definitions, assumptions, and relevant baseline; and the success condition, meaning what a satisfactory answer must establish. The budget is the second number in the map's **Budget** line, 500 unless the owner sets another; the tool counts cycles against it.
 
 Clarify enough to begin useful work. Create the smallest useful decomposition and one executable node. Do not design the whole investigation in advance.
 
