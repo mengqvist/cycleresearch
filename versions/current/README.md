@@ -13,9 +13,11 @@ CLAUDE.md                 # Instructions for Claude Code
 reasoning/
 ├── question.md           # Supplied empty for your question
 ├── map.md                # Starting map, including the budget line
+├── .gitignore            # Keeps the search index out of version control
 └── tools/
     ├── tree.py           # Computes each node's state and standing; validates nodes; generates the map and graph
-    ├── node              # The only writer of node files: new, claim, finish, set, synthesize, show, related, …
+    ├── node              # The only writer of node files: new, claim, finish, set, synthesize, show, related, known, search, …
+    ├── search.py         # Keyword search over nodes, findings, notes, the log, evidence and sources
     ├── handoff_store.py  # Crash-safe file updates and recovery for node
     ├── README.md         # Command reference and handoff examples
     └── tests/            # Tool regression tests
@@ -69,7 +71,7 @@ For a later session:
 
 ## Run one agent or several
 
-Agents write prose; the `reasoning/tools/node` commands write every node file and keep the tree consistent. That holds whether an agent works alone, beside other sessions, or as a subagent. Each node records the agent's judgement — open, done, assumed, blocked or retired — and which versions of the results and evidence files its own result was checked against. Whether a node is ready, waiting, needs review or is resolved is computed from those records whenever it is needed, so it never goes stale. `new` creates a node, including a conflict that disputes one result or records that several disagree, and a finding that states what settled results have established; `claim` reserves a node so no other agent takes it; `finish` records the result or a review, logs the cycle with the state changes it caused, and updates the map; `support` adds results to a finding's support; `set` blocks, retires or moves a node; and `synthesize` writes the answer. `show`, `related` and `known` are read-only: the context for a node with its state and standing, its neighbours up and down the tree, and the findings by topic. The tool also notices a node file edited any other way and refuses further changes until `restore` undoes the edit, keeping the edited text for reuse. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
+Agents write prose; the `reasoning/tools/node` commands write every node file and keep the tree consistent. That holds whether an agent works alone, beside other sessions, or as a subagent. Each node records the agent's judgement — open, done, assumed, blocked or retired — and which versions of the results and evidence files its own result was checked against. Whether a node is ready, waiting, needs review or is resolved is computed from those records whenever it is needed, so it never goes stale. `new` creates a node, including a conflict that disputes one result or records that several disagree, and a finding that states what settled results have established; `claim` reserves a node so no other agent takes it; `finish` records the result or a review, logs the cycle with the state changes it caused, and updates the map; `support` adds results to a finding's support; `set` blocks, retires or moves a node; and `synthesize` writes the answer. `show`, `related`, `known` and `search` are read-only: the context for a node with its state and standing, its neighbours up and down the tree, the findings by topic, and a ranked keyword search across everything the investigation has written. The tool also notices a node file edited any other way and refuses further changes until `restore` undoes the edit, keeping the edited text for reuse. Because every agent claims its nodes, you can start another session at any time without telling the ones already running.
 
 Start every session from the same folder on one machine. Keep the whole investigation there, including the hidden `reasoning/.handoff/` folder, and not on a network drive or in a synced folder. [Tool guide](reasoning/tools/README.md#working-on-a-node-across-sessions)
 
@@ -78,6 +80,7 @@ Start every session from the same folder on one machine. Keep the whole investig
 | To find out… | Open |
 |---|---|
 | What is the provisional answer, and what happens next? | `reasoning/map.md`. The agent writes the current picture and priorities. The tools generate the tree, the work queue with titles, and the unresolved conflicts. |
+| Where was something found or discussed? | `reasoning/tools/node search WORDS` ranks passages across nodes, findings, the log, the map and evidence. To include sources kept outside `reasoning/`, such as the text layers of papers, list their folders in `reasoning/search-paths.txt`, one per line relative to the repository root. |
 | What has the investigation established? | `reasoning/tools/node known` lists the findings by topic, each with the results that support it and its standing; `--full` adds their Results. |
 | What supports a finding? | Its file in `reasoning/nodes/`, such as `N001.md`, and the results in its `Depends on`. The result records the evidence, limitations, and what could overturn it. Scripts, inputs, and outputs go in `reasoning/evidence/`; a finding whose linked evidence changes shows as needing review. |
 | How far can a finding be relied on? | Its standing, shown by `reasoning/tools/node show N001` and in the map: established, conditional on named assumptions, contested by an unresolved conflict, or provisional. `node related N001 --foundations` lists everything it rests on. |

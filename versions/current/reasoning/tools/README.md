@@ -95,6 +95,24 @@ A finding is created `DONE`, or `ASSUMED` for a working hypothesis, at revision 
 
 `known` lists the findings by topic: each with its revision, statement, support, state when not RESOLVED, and standing. It ends with the unresolved conflicts and the settled results that no finding rests on, directly or through what it rests on.
 
+### search
+
+```sh
+"$tool" search salt melting temperature           # the best passages anywhere, one per node
+"$tool" search '"frayed-end ceiling"' Baker        # an exact phrase in double quotes, plus words
+"$tool" search CD NMR --only findings,nodes        # findings, nodes, log, notes, evidence, sources
+"$tool" search Tyr walk --path doc --limit 20      # also a folder of source text, for this search
+```
+
+`search` ranks passages by keyword relevance (BM25), with light handling of plurals and verb endings and common words left out. It reads:
+- **nodes,** each title and section separately, and **findings**, which rank a little higher than nodes saying the same;
+- **the log,** entry by entry, and the **notes**: `question.md`, the hand-written sections of `map.md`, `reviews.md`, `synthesis.md` and `hypotheses.md`;
+- **evidence** under `evidence/` and **sources**: the folders listed in `reasoning/search-paths.txt`, one per line relative to the repository root, plus any `--path`. Both are read as text in windows of 30 lines; files over 20 MB and files that aren't text (a PDF, say) are skipped, so give papers a text layer beside them.
+
+Each result names the node with its kind, revision, state and title and the section that matched, or the file and line range, followed by the lines holding most of the words. A node appears once, with the other sections that matched. Search is read-only: it spends no cycle and works while a node has been edited outside the tool. It keeps an index in `.handoff/search.pickle` and rereads only files that changed; deleting the index is harmless.
+
+`new` uses the same word matching to name existing nodes, or for a finding existing findings, whose titles share most of the new title's words, so a duplicate is noticed when it is created.
+
 ### claim, refresh, release
 
 A claim reserves a node and takes a snapshot of the revisions of its premises and examined results. Only READY and NEEDS_REVIEW nodes can be claimed plainly. Any other state needs `--reopen`, and the refusal explains the state. To take over an abandoned claim, read the generation with `show`, then run `claim N014 --owner codex-e7f02b --reclaim GENERATION`. This fences out the old token even if that session returns.
@@ -190,4 +208,4 @@ The tool keeps a copy of every node file it writes, under `.handoff/written/`. O
 
 `restore` puts back the tool's last version with a change note. It first saves the edited file under `.handoff/outside/`, so its text can be reused as a draft. Edits to a claimed node do not block other agents: the claimant sorts them out with `restore` before finishing.
 
-Keep the complete investigation, including `.handoff/`, on one shared local POSIX filesystem. The commands share a directory lock, and every command first completes any interrupted write from the file journal, so a fresh session can run `show` after an interruption. The cycle count lives in `.handoff/cycles.json`, and the map's budget line is redrawn from it, so saving an old copy of the map cannot roll it back. Back up the investigation as a unit, including the hidden directory.
+Keep the complete investigation, including `.handoff/`, on one shared local POSIX filesystem. The search index in `.handoff/search.pickle` is the one file there that needn't be kept or committed; the starter's `reasoning/.gitignore` leaves it out. The commands share a directory lock, and every command first completes any interrupted write from the file journal, so a fresh session can run `show` after an interruption. The cycle count lives in `.handoff/cycles.json`, and the map's budget line is redrawn from it, so saving an old copy of the map cannot roll it back. Back up the investigation as a unit, including the hidden directory.

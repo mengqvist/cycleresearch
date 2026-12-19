@@ -10,11 +10,12 @@ Unlike arithmetic, research has no guaranteed decomposition. Treat the structure
 
 For a routine cycle, read exactly: `question.md`, `map.md`, the selected node, and the files its **Required context** names. `node show ID` prints all of these, with the node's state and standing. Nothing else.
 
-Three usual starting points beyond that:
+Four usual starting points beyond that:
 
 - **Integrating children:** start from the children's `## Result` sections rather than their whole files.
 - **Moving through the tree:** `node related ID` lists a node's neighbours; use it instead of opening files to look.
-- **The larger picture** — weighing conflicting evidence, structural review, synthesis: start from `node known`, which lists every finding by topic with what it rests on, then `map.md`, `log.md` and the latest entry in `reviews.md`.
+- **Finding what was already done or said:** `node search WORDS` ranks passages across nodes, findings, the log, the map and evidence, and any source folders the owner has listed, showing each node's state. Put an exact phrase in double quotes, and narrow with `--only findings,nodes,log,notes,evidence,sources`. Search before reading files to look for something, and open only what it points to.
+- **The larger picture** — weighing conflicting evidence, structural review, synthesis: start from `node known`, which lists every finding by topic with what it rests on, then `map.md`, `log.md` and the latest entry in `reviews.md`. Use `node search` to gather every passage bearing on the point in dispute, across branches and rounds of work.
 
 The governing rule: start with the named context and the existing summaries, and read beyond them only to resolve a specific gap, contradiction, or verification need. Record the reason in the node's work section and repair the node's context afterward, so the next agent inherits the fix rather than the problem. Rereading an original source is frequently the right operation — when a summary has dropped a qualification, misread the evidence, or come into conflict with a sibling result, go back to the source instead of reasoning around it. What this section rules out is reading broadly for reassurance, not reading deliberately for a reason you can state.
 
@@ -31,6 +32,7 @@ nodes/N001.md   Work nodes, conflicts, and findings
 log.md          Compact audit trail, written by the tool
 reviews.md      Structural review records, newest last
 evidence/       Sources, code, outputs; link them from the nodes that rest on them
+search-paths.txt  Optional: folders of source text outside reasoning/ that node search covers
 synthesis.md    The answer, written with node synthesize
 graph.md        Generated dependency graph for the owner; not read by agents
 tools/          The node tool, the only writer of node files, and tree.py
@@ -145,7 +147,7 @@ A result is **settled** when it is DONE or ASSUMED and RESOLVED. Neither outcome
 
 ## 6. Decompose, integrate, dispute
 
-Create a child when the work is roughly one cycle's worth, independently executable, or reusable. Keep smaller steps inline. Before splitting, check `node known` and the map for work that already covers it. A node that is genuinely self-sufficient can be dispatched to a parallel agent; that is the practical test of whether its local context is complete. Claim it before dispatching it.
+Create a child when the work is roughly one cycle's worth, independently executable, or reusable. Keep smaller steps inline. Before creating a node, run `node search` on its subject for work that already covers it; `node new` also names existing nodes with much the same title. A node that is genuinely self-sufficient can be dispatched to a parallel agent; that is the practical test of whether its local context is complete. Claim it before dispatching it.
 
 Create nodes with `node new --parent ID --title TITLE --draft FILE`, adding `--depends` for the results a node uses and `--claim NAME` to claim it at once. When three or more nodes address the same sub-question, create a parent named for it and move them under it with `node set --parent`, so the integration argument has somewhere to live; a flat tree defers every integration to the synthesis, where it is hardest to do well and easiest to fake. Every decomposition must explain how its pieces contribute to the parent, distinguishing a sufficient argument from a collection of probes. After decomposing, finish the parent `OPEN` with the children its next operation needs in `--depends`.
 
@@ -159,7 +161,7 @@ A parent's result integrates all of its children, so it can be finished DONE onl
 
 Nodes hold the work; findings hold what it established. A finding is a short node with no parent, grouped by topic, stating one thing the answer can rely on and resting on the settled results that support it. Three hundred resolved nodes are not knowledge; a few dozen findings, each with its support, scope and standing, are.
 
-- **Record one** when a result establishes something the answer, a later decision or another branch will use: `node new --finding --topic TOPIC --title STATEMENT --depends IDS --draft FILE`. The title is the statement in one line. The draft starts at `## Result` and gives Finding, Basis, Scope and limitations, and Could be wrong if. Reuse an existing topic where one fits; the tool lists them when you name a new one.
+- **Record one** when a result establishes something the answer, a later decision or another branch will use. First run `node search --only findings` on its subject: if a finding already says it, add support instead. To record it: `node new --finding --topic TOPIC --title STATEMENT --depends IDS --draft FILE`. The title is the statement in one line. The draft starts at `## Result` and gives Finding, Basis, Scope and limitations, and Could be wrong if. Reuse an existing topic where one fits; the tool lists them when you name a new one.
 - **Add support** when another settled result bears out an existing finding: `node support F --by N062 --note TEXT`. That keeps the statement and its revision, so nothing resting on it needs review. When a result instead contradicts a finding, record a conflict over the two.
 - **Revise or retire** a finding when its statement, scope or basis changes: claim it with `--reopen` and finish it with the new Result, which sends whatever rests on it to review; retire it with `node set` when it no longer holds.
 - **Depend on findings.** A node that uses established knowledge depends on the finding, not the leaves beneath it; a change deep in the tree then reaches it only if the finding itself changes.

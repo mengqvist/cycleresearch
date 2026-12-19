@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+import search
 import tree
 from handoff_store import checksum, commit, digest, recover
 
@@ -246,12 +247,22 @@ def new(root, a, nodes, claims):
     # stdout carries only the ID (and token), for scripts; the state changes go to stderr.
     if changes:
         print(with_changes(f'{nid} created', changes), file=sys.stderr)
+    hint_similar(nid, title, nodes)
     parent = nodes.get(a.parent)
     if parent and parent.outcome in tree.SETTLING and n.kind == 'node':
         print(f'Note: {a.parent} is {parent.outcome}, so its result must now integrate {nid}. '
               f'To check or extend {a.parent} without reopening it, put the node beside it '
               f'(--parent {parent.parent}) with --depends {a.parent}, or dispute it with --conflicts {a.parent}.',
               file=sys.stderr)
+
+
+def hint_similar(nid, title, nodes, findings_only=False):
+    """Name existing nodes with much the same title, so duplicated work is noticed early."""
+    titles = {k: n.title for k, n in nodes.items() if n.outcome != 'RETIRED' and (n.finding or not findings_only)}
+    found = search.similar_titles(title, titles)[:3]
+    if found:
+        print(f'Similar titles already exist: ' + '; '.join(f'{k} — {nodes[k].title}' for k in found)
+              + f'. If {nid} repeats one, retire it with node set and use that one.', file=sys.stderr)
 
 
 def topics(nodes):
@@ -299,6 +310,7 @@ def new_finding(root, a, nodes, claims, title, body):
             state_before(root, nodes), acted=(nid,),
             log=lambda ch: with_changes(f'- {nid} finding ({topic}): {title}', ch))
     print(nid)
+    hint_similar(nid, title, nodes, findings_only=True)
     if topic.casefold() not in known_topics and known_topics:
         print(f'New topic "{topic}". Existing topics: {", ".join(sorted(known_topics.values()))}.', file=sys.stderr)
 
@@ -507,6 +519,44 @@ def known(root, a, nodes, claims):
     print('\nUnresolved conflicts: ' + (', '.join(conflicts) or 'none'))
     loose = tree.unattached(nodes, views)
     print(f'Settled results no finding rests on ({len(loose)}): ' + (', '.join(loose) or 'none'))
+
+
+def search_cmd(root, a, nodes, claims):
+    """Ranked keyword search over nodes, findings, notes, the log, evidence and source text."""
+    query = ' '.join(a.query).strip()
+    kinds = None
+    if a.only:
+        kinds = {k.strip() for k in a.only.split(',') if k.strip()}
+        if kinds - set(search.KINDS):
+            raise ValueError(f'--only takes {", ".join(search.KINDS)}, separated by commas')
+    if a.limit < 1:
+        raise ValueError('--limit must be at least 1')
+    hits, total, skipped = search.search(root, query, kinds, a.path, a.limit)
+    views = tree.compute(nodes, claims, root)
+    if not hits:
+        print(f'No matches for {query}' + (f' in {", ".join(sorted(kinds))}' if kinds else '') + '.')
+    else:
+        print(f'{total} matching passage{"s" * (total != 1)}' + (f'; the best {len(hits)}, each node once:'
+                                                                if total > 1 else ':'))
+    texts = {}
+    for i, h in enumerate(hits, 1):
+        c = h.chunk
+        if c.node in nodes:
+            n, v = nodes[c.node], views[c.node]
+            kind = 'finding' if n.finding else 'conflict' if n.conflicts else 'node'
+            short = lambda text, width: text if len(text) <= width else text[:width - 1] + '…'
+            where = short(c.label[len(c.node) + 1:] or 'title', 40)
+            also = f'; also {", ".join(short(x, 40) for x in h.also[:4])}' + (' …' if len(h.also) > 4 else '') if h.also else ''
+            rev = n.revision if n.revision is not None else '?'
+            print(f'\n{i}. {c.node} {kind} r{rev} {v.state} — {short(n.title, 100)}  [{where}{also}]')
+        elif c.kind in ('evidence', 'sources'):
+            print(f'\n{i}. {c.path}:{c.first}-{c.last}')
+        else:
+            print(f'\n{i}. {c.label}  ({c.path}:{c.first})')
+        for line in search.snippet(root, c, query, cache=texts):
+            print(f'   {line}')
+    if skipped:
+        print(f'\nNot searched, over 20 MB: {", ".join(skipped)}')
 
 
 def explain(nid, v):
@@ -875,6 +925,12 @@ def main():
     s.add_argument('--outcome', choices=('OPEN', 'BLOCKED', 'DONE', 'ASSUMED'),
                    help='OPEN (default) or BLOCKED; a finding is DONE (default) or ASSUMED')
     s.add_argument('--claim', metavar='OWNER', help='also claim the new node; prints the ID and the claim token')
+    s = sub.add_parser('search', help='ranked keyword search over nodes, findings, notes, the log, evidence and sources')
+    s.add_argument('query', nargs='+', help='words to look for; put an exact phrase in double quotes')
+    s.add_argument('--only', metavar='KINDS', help=f'limit to some of: {", ".join(search.KINDS)}')
+    s.add_argument('--path', action='append', metavar='DIR',
+                   help='also search this folder of source text, relative to the repository root; repeatable')
+    s.add_argument('--limit', type=int, default=10, help='how many results to show (default 10)')
     s = sub.add_parser('known', help='the findings by topic, with what each rests on')
     s.add_argument('query', nargs='*', help='words to match in topics and statements, or a node ID')
     s.add_argument('--full', action='store_true', help='print each finding\'s Result')
@@ -926,7 +982,7 @@ def main():
             restore(root, a, claims)
             return
         outside = [f'{nid} was {message}.' for nid, message in tree.outside_edits(root) if nid not in claims]
-        if outside and a.cmd not in ('show', 'related', 'known'):
+        if outside and a.cmd not in ('show', 'related', 'known', 'search'):
             raise ValueError('\n'.join(outside) + '\n' + OUTSIDE_HELP)
         if outside:
             print('Warning: ' + ' '.join(outside) + ' ' + OUTSIDE_HELP + '\n', file=sys.stderr)
@@ -940,6 +996,9 @@ def main():
             return
         if a.cmd == 'known':
             known(root, a, nodes, claims)
+            return
+        if a.cmd == 'search':
+            search_cmd(root, a, nodes, claims)
             return
         if not tree.ID_RE.fullmatch(a.id):
             raise ValueError('expected node id such as N014')
