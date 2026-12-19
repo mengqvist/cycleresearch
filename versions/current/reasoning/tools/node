@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create, read, claim, finish and change investigation nodes, and write the synthesis.
+"""Create, read, claim, finish and change investigation nodes and findings, and write the synthesis.
 
 The only writer of node files. Agents supply prose; this tool writes the headers.
 Headers record judgements and what each result checked; workflow state and
@@ -49,7 +49,7 @@ def start_tracking(root):
 
 
 def transitions(before, after, acted=()):
-    """Changes of computed state that a command caused elsewhere, as 'N004 HELD'."""
+    """Changes of computed state that a command caused elsewhere, as 'N004 WAITING'."""
     return [f'{k} {v.state}' for k, v in sorted(after.items())
             if k in before and k not in acted and before[k].state != v.state]
 
@@ -146,7 +146,7 @@ def refuse_cycle(nodes, changed):
         raise ValueError(f'parent cycle: {" -> ".join(loop)}')
     if loop := tree.support_cycle(trial):
         raise ValueError('circular support: ' + ' -> '.join(loop) + '. A result cannot rest on itself, '
-                         'on what challenges it, or on a challenge or conflict that examines it. A parent rests on '
+                         'on what disputes it, or on a conflict that disputes it. A parent rests on '
                          'its children, so a node that uses its parent\'s result, such as a check or an extension '
                          'of it, goes beside the parent, not under it')
     tree.link(nodes)
@@ -183,33 +183,41 @@ def budget_of(map_text):
 # ---------------------------------------------------------------- commands
 
 def new(root, a, nodes, claims):
-    """Create a node from a body draft. The tool writes the title line and header."""
+    """Create a node, conflict or finding from a body draft. The tool writes the title line and header."""
     title = ' '.join(a.title.split())
     if not title:
         raise ValueError('--title must not be empty')
     body = a.draft.read_text().strip()
     if not body.startswith('## '):
-        raise ValueError('the draft holds the node body only; start it with "## Task and local context"')
+        raise ValueError('the draft holds the node body only; start it with "## Task and local context"'
+                         + (', or "## Result" for a finding' if a.finding else ''))
+    if a.finding:
+        return new_finding(root, a, nodes, claims, title, body)
+    if a.topic:
+        raise ValueError('--topic goes with --finding')
+    if not a.parent:
+        raise ValueError('--parent is required: a node ID, or root')
+    outcome = a.outcome or 'OPEN'
+    if outcome not in ('OPEN', 'BLOCKED'):
+        raise ValueError('a new node starts OPEN or BLOCKED; only a finding is created DONE or ASSUMED')
     if a.parent != 'root' and a.parent not in nodes:
         raise ValueError(f'parent {a.parent} does not exist')
+    if a.parent in nodes and nodes[a.parent].finding:
+        raise ValueError(f'{a.parent} is a finding, and a finding has no children; use --depends {a.parent} instead')
     depends = id_list(a.depends, '--depends')
-    challenges = id_list(a.challenges, '--challenges')
     conflicts = id_list(a.conflicts, '--conflicts')
-    if len(challenges) > 1:
-        raise ValueError('a challenge disputes one result; record a disagreement between results with --conflicts')
-    if a.conflicts is not None and len(conflicts) < 2:
-        raise ValueError('a conflict names at least two results')
-    for d in depends + challenges + conflicts:
+    if a.conflicts is not None and not conflicts:
+        raise ValueError('--conflicts names the results disputed, such as N004, or N004, N007')
+    for d in depends + conflicts:
         if d not in nodes:
             raise ValueError(f'{d} does not exist')
         if nodes[d].outcome == 'RETIRED':
             raise ValueError(f'{d} is retired; revive it with node claim {d} --reopen before using it')
-    for d in challenges + conflicts:
+    for d in conflicts:
         if not nodes[d].revision:
-            raise ValueError(f'{d} has no result to examine yet')
+            raise ValueError(f'{d} has no result to dispute yet')
     nid, writes = issue_id(root)
-    n = tree.Node(id=nid, title=title, outcome=a.outcome, parent=a.parent, depends=depends,
-                  challenges=challenges[0] if challenges else None, conflicts=conflicts)
+    n = tree.Node(id=nid, title=title, outcome=outcome, parent=a.parent, depends=depends, conflicts=conflicts)
     probe = tree.parse_text(nid, tree.render_node(replace(n, revision=0), body), tree.Lint())
     n.revision = 1 if probe.has_result else 0
     text = tree.render_node(n, body)
@@ -224,7 +232,7 @@ def new(root, a, nodes, claims):
     token = None
     if a.claim:
         # Create and claim under one lock, so no other session can take the node in between.
-        if a.outcome != 'OPEN':
+        if outcome != 'OPEN':
             raise ValueError('--claim creates an OPEN node and claims it; leave out --outcome')
         if used + len(claims) >= budget_of(map_text):
             raise ValueError('remaining investigation cycles are exhausted or already claimed')
@@ -242,8 +250,93 @@ def new(root, a, nodes, claims):
     if parent and parent.outcome in tree.SETTLING and n.kind == 'node':
         print(f'Note: {a.parent} is {parent.outcome}, so its result must now integrate {nid}. '
               f'To check or extend {a.parent} without reopening it, put the node beside it '
-              f'(--parent {parent.parent}) with --depends {a.parent}, or dispute it with --challenges {a.parent}.',
+              f'(--parent {parent.parent}) with --depends {a.parent}, or dispute it with --conflicts {a.parent}.',
               file=sys.stderr)
+
+
+def topics(nodes):
+    found = {}
+    for k in tree.findings(nodes):
+        found.setdefault(nodes[k].topic.casefold(), nodes[k].topic)
+    return found
+
+
+def new_finding(root, a, nodes, claims, title, body):
+    """A finding: one statement of what the work has established, resting on the results that support it."""
+    if a.parent or a.conflicts is not None or a.claim:
+        raise ValueError('a finding has no parent, conflicts or claim: give --topic, --depends and the draft')
+    topic = ' '.join((a.topic or '').split())
+    if not topic:
+        raise ValueError('a finding needs --topic, the subject it is grouped under; node known lists the topics')
+    outcome = a.outcome or 'DONE'
+    if outcome not in tree.SETTLING:
+        raise ValueError('a finding is created DONE, or ASSUMED for a working hypothesis')
+    depends = id_list(a.depends, '--depends')
+    if not depends:
+        raise ValueError('a finding rests on at least one result: name its support with --depends')
+    views = tree.compute(nodes, None, root)
+    for d in depends:
+        if d not in nodes:
+            raise ValueError(f'{d} does not exist')
+        if not views[d].settled:
+            raise ValueError(f'{d} is not settled ({views[d].state if nodes[d].outcome in tree.SETTLING else nodes[d].outcome}); '
+                             'a finding rests only on settled results')
+    nid, writes = issue_id(root)
+    known_topics = topics(nodes)
+    topic = known_topics.get(topic.casefold(), topic)  # keep one spelling per topic
+    n = tree.Node(id=nid, title=title, outcome=outcome, revision=1, depends=depends, finding=True, topic=topic,
+                  checked={d: nodes[d].revision for d in depends})
+    probe = tree.parse_text(nid, tree.render_node(n, body), tree.Lint())
+    n.evidence = evidence_record(probe, root)
+    text = tree.render_node(n, body)
+    lint = tree.Lint()
+    tree.parse_text(nid, text, lint)
+    if lint.errors:
+        raise ValueError('\n'.join(msg for level, _, msg in lint.items if level == 'ERROR'))
+    refuse_cycle(nodes, tree.parse_text(nid, text, tree.Lint()))
+    writes[f'nodes/{nid}.md'] = text
+    publish(root, writes, claims, (root / 'map.md').read_text(), tree.current_cycle(root / 'map.md'),
+            state_before(root, nodes), acted=(nid,),
+            log=lambda ch: with_changes(f'- {nid} finding ({topic}): {title}', ch))
+    print(nid)
+    if topic.casefold() not in known_topics and known_topics:
+        print(f'New topic "{topic}". Existing topics: {", ".join(sorted(known_topics.values()))}.', file=sys.stderr)
+
+
+def support(root, a, n, source, nodes, claims):
+    """Attach further settled results to a finding without changing what it states."""
+    if not n.finding:
+        raise ValueError(f'{n.id} is not a finding; a node uses a result through --depends')
+    if n.outcome == 'RETIRED':
+        raise ValueError(f'{n.id} is retired; revive it with node claim {n.id} --reopen first')
+    if n.id in claims:
+        raise ValueError(f'{n.id} is claimed; its claimant can add the support with --depends at finish')
+    note = ' '.join(a.note.split())
+    if not note:
+        raise ValueError('--note must say what the support adds')
+    views = tree.compute(nodes, None, root)
+    added = []
+    for b in id_list(a.by, '--by'):
+        if b not in nodes:
+            raise ValueError(f'{b} does not exist')
+        if b in n.depends:
+            raise ValueError(f'{b} already supports {n.id}')
+        if not views[b].settled:
+            raise ValueError(f'{b} is not settled ({views[b].state if nodes[b].outcome in tree.SETTLING else nodes[b].outcome}); '
+                             'attach it once it is')
+        added.append(b)
+    if not added:
+        raise ValueError('--by names the results that support the finding, such as N062')
+    changed = replace(n, depends=n.depends + added, checked={**n.checked, **{b: nodes[b].revision for b in added}})
+    refuse_cycle(nodes, changed)
+    cycle = tree.current_cycle(root / 'map.md')
+    body = tree.body_of(source).rstrip() + f'\n\n## Support added (cycle {cycle or 0})\n{", ".join(added)}: {note}\n'
+    before = state_before(root, nodes)
+    verb = 'supports' if len(added) == 1 else 'support'
+    changes, _ = publish(root, {f'nodes/{n.id}.md': tree.render_node(changed, body)}, claims,
+                         (root / 'map.md').read_text(), cycle, before, acted=(n.id,),
+                         log=lambda ch: with_changes(f'- {", ".join(added)} now {verb} {n.id}: {note}', ch))
+    print(with_changes(f'{", ".join(added)} now {verb} {n.id}', changes))
 
 
 def set_node(root, a, n, source, nodes, claims):
@@ -262,6 +355,10 @@ def set_node(root, a, n, source, nodes, claims):
         changed.outcome = a.outcome
         notes.append(f'outcome {n.outcome} → {a.outcome}')
     if a.parent and a.parent != n.parent:
+        if n.finding:
+            raise ValueError(f'{n.id} is a finding; findings have topics, not parents')
+        if a.parent in nodes and nodes[a.parent].finding:
+            raise ValueError(f'{a.parent} is a finding, and a finding has no children')
         if a.parent != 'root' and a.parent not in nodes:
             raise ValueError(f'parent {a.parent} does not exist')
         changed.parent = a.parent
@@ -346,7 +443,10 @@ def related(root, n, nodes, claims, foundations=False):
             lines.append(label(f, nodes, views) + (f' [{"; ".join(tags)}]' if tags else ''))
         listing('Foundations', lines)
         return
-    print('Parent: ' + ('root' if n.parent == 'root' else label(n.parent, nodes, views)))
+    if n.finding:
+        print(f'Finding, topic: {n.topic}')
+    else:
+        print('Parent: ' + ('root' if n.parent == 'root' else label(n.parent, nodes, views)))
     listing('Children', [label(k, nodes, views) + ('' if nodes[k].kind == 'node' else f' ({nodes[k].kind})')
                          for k in n.children])
     premises = []
@@ -355,13 +455,58 @@ def related(root, n, nodes, claims, foundations=False):
         seen = n.checked.get(p)
         note = '' if seen is None else f'; checked r{seen}' + ('' if t and seen == t.revision else ', now changed')
         premises.append(label(p, nodes, views) + note)
-    listing('Premises', premises)
+    listing('Support' if n.finding else 'Premises', premises)
     if n.examined:
-        listing('Examines', [label(t, nodes, views) + f'; examined r{n.checked.get(t, "?")}' for t in n.examined])
-    listing('Consumers', [label(k, nodes, views) for k in sorted(nodes) if n.id in tree.premises(nodes[k], nodes)])
-    listing('Challenges and conflicts', [label(k, nodes, views) + f' ({nodes[k].kind}'
-                                         + (f', {nodes[k].verdict}' if nodes[k].verdict else '') + ')'
-                                         for k in sorted(nodes) if n.id in nodes[k].examined])
+        listing('Disputes', [label(t, nodes, views) + f'; examined r{n.checked.get(t, "?")}' for t in n.examined])
+    listing('Consumers', [label(k, nodes, views) + (' (finding)' if nodes[k].finding else '')
+                          for k in sorted(nodes) if n.id in tree.premises(nodes[k], nodes)])
+    listing('Conflicts', [label(k, nodes, views) + (f'; found {", ".join(nodes[k].wrong) or "none"} wrong'
+                                                    if nodes[k].wrong is not None else '')
+                          for k in sorted(nodes) if n.id in nodes[k].examined])
+
+
+def known(root, a, nodes, claims):
+    """What the investigation has established: the findings by topic, with what each rests on."""
+    views = tree.compute(nodes, None, root)
+    shown = tree.findings(nodes)
+    query = ' '.join(a.query).strip()
+    if tree.ID_RE.fullmatch(query):
+        if query not in nodes:
+            raise ValueError(f'unknown node {query}')
+        shown = [f for f in shown if f == query or query in views[f].foundations]
+        print(f'Findings resting on {query}:' if query not in shown else f'Finding {query}:')
+    elif query:
+        words = query.casefold().split()
+        shown = [f for f in shown if all(w in f'{nodes[f].topic} {nodes[f].title}'.casefold() for w in words)]
+    if not shown:
+        print('No findings' + (f' match "{query}".' if query else ' yet. Record one with node new --finding.'))
+    by_topic = {}
+    for f in shown:
+        by_topic.setdefault(nodes[f].topic.casefold(), []).append(f)
+    for key in sorted(by_topic):
+        group = by_topic[key]
+        print(f'\n## {nodes[group[0]].topic} ({len(group)})')
+        for f in group:
+            n, v = nodes[f], views[f]
+            tags = [] if v.state == 'RESOLVED' else [f'{v.state}: {"; ".join(v.reasons)}' if v.reasons else v.state]
+            tags += [s for s in v.standing.split('; ') if s != 'established']
+            if v.withstood:
+                tags.append('withstood ' + ', '.join(v.withstood))
+            if f in claims:
+                tags.append(f"claimed by {claims[f]['owner']}")
+            print(f'- {f} r{n.revision}{" ASSUMED" if n.outcome == "ASSUMED" else ""}  {n.title}')
+            print(f'    rests on {", ".join(n.depends)}' + (f' ({len(v.foundations) - len(n.depends)} more beneath)'
+                                                            if len(v.foundations) > len(n.depends) else '')
+                  + ''.join(f' · {t}' for t in tags))
+            if a.full:
+                print('\n'.join('    ' + line for line in n.sections.get('result', '').splitlines()))
+    if query:
+        return
+    conflicts = [f'{k} over {", ".join(nodes[k].conflicts)} ({nodes[k].outcome})' for k in sorted(nodes)
+                 if nodes[k].kind == 'conflict' and nodes[k].outcome in {'OPEN', 'BLOCKED'}]
+    print('\nUnresolved conflicts: ' + (', '.join(conflicts) or 'none'))
+    loose = tree.unattached(nodes, views)
+    print(f'Settled results no finding rests on ({len(loose)}): ' + (', '.join(loose) or 'none'))
 
 
 def explain(nid, v):
@@ -422,8 +567,7 @@ def claim(root, a, n, nodes, claims, map_text, used, limit):
         v = tree.compute(nodes, None, root)[n.id]
         if v.state not in {'READY', 'NEEDS_REVIEW'} and not a.reopen:
             why = f' ({"; ".join(v.reasons)})' if v.reasons else ''
-            advice = {'WAITING': 'it can be worked once those land',
-                      'HELD': 'nothing here can be done until those settle',
+            advice = {'WAITING': 'nothing here can be done until those settle',
                       'BLOCKED': 'unblock it with node set --outcome OPEN once the input is available',
                       'RESOLVED': 'its result stands', 'RETIRED': 'it was retired'}.get(v.state, '')
             raise ValueError(f'{n.id} is {v.state}{why}: {advice}. To rework it anyway, claim it with --reopen')
@@ -526,35 +670,31 @@ def require_settled(n, proposed, nodes, views):
     tree.link(nodes)
     if problems:
         raise ValueError(f'{n.id} cannot be finished as {proposed.outcome} while it rests on unsettled results: '
-                         + '; '.join(problems) + '. Finish it OPEN with what you have, settle or retire those first, '
-                         'or move a child that only checks this node beside it; draft retained')
+                         + ('; '.join(problems) + '. Finish it OPEN with what you have, settle or retire those first, '
+                         'or move a child that only checks this node beside it; draft retained' if not n.finding else
+                         '; '.join(problems) + '. A finding rests only on settled results; drop those with --depends, '
+                         'or settle them first; draft retained'))
 
 
-def verdict_for(n, outcome, verdict):
-    if n.kind == 'node':
-        if verdict:
-            raise ValueError('--verdict is for challenges and conflicts')
+def wrong_for(n, outcome, value):
+    """A conflict's verdict: the disputed results it found wrong, or none."""
+    if n.kind != 'conflict':
+        if value is not None:
+            raise ValueError('--wrong is for conflicts: the results a conflict found wrong')
         return None
     if outcome == 'ASSUMED':
-        raise ValueError(f'a {n.kind} is finished DONE with a verdict, not ASSUMED')
+        raise ValueError('a conflict is finished DONE with --wrong, not ASSUMED')
     if outcome != 'DONE':
-        if verdict:
-            raise ValueError('--verdict goes with --outcome DONE')
+        if value is not None:
+            raise ValueError('--wrong goes with --outcome DONE')
         return None
-    if not verdict:
-        raise ValueError('a challenge finished DONE needs --verdict UPHELD or REJECTED' if n.kind == 'challenge' else
-                         'a conflict finished DONE needs --verdict RECONCILED, or the parties it found wrong, such as N004')
-    verdict = verdict.strip()
-    if n.kind == 'challenge':
-        if verdict.upper() not in {'UPHELD', 'REJECTED'}:
-            raise ValueError('a challenge\'s verdict is UPHELD or REJECTED')
-        return verdict.upper()
-    if verdict.upper() == 'RECONCILED':
-        return 'RECONCILED'
-    parties = id_list(verdict, '--verdict')
-    if not parties or set(parties) - set(n.conflicts):
-        raise ValueError(f'a conflict\'s verdict is RECONCILED or some of its parties ({", ".join(n.conflicts)})')
-    return ', '.join(parties)
+    if value is None:
+        raise ValueError(f'a conflict finished DONE needs --wrong: the results it found wrong '
+                         f'(some of {", ".join(n.conflicts)}), or none if they all stand')
+    parties = id_list(value, '--wrong')
+    if set(parties) - set(n.conflicts):
+        raise ValueError(f'--wrong names only results the conflict disputes ({", ".join(n.conflicts)}), or none')
+    return parties
 
 
 def evidence_record(n, root):
@@ -572,7 +712,7 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
     receipt = f'.handoff/receipts/{key}.json'
     reviewing = a.review is not None
     submission = {'review': a.review} if reviewing else a.draft.read_text()
-    signature = digest(json.dumps([n.id, submission, a.outcome, a.verdict, a.depends, a.summary,
+    signature = digest(json.dumps([n.id, submission, a.outcome, a.wrong, a.depends, a.summary,
                                    a.material, a.editorial]).encode())
     if (root / receipt).exists():
         saved = json.loads((root / receipt).read_text())
@@ -593,14 +733,14 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
         reason = ' '.join(a.review.split())
         if not reason:
             raise ValueError('--review needs the reason the result still stands')
-        if a.outcome or a.verdict or a.material or a.editorial:
+        if a.outcome or a.wrong is not None or a.material or a.editorial:
             raise ValueError('--review keeps the result as it is; to change the outcome, verdict or result, finish with a draft')
         if n.outcome not in tree.SETTLING or not n.revision:
             raise ValueError(f'{n.id} has no finished result to review; finish it with a draft')
         if views[n.id].defeated_by:
-            raise ValueError(f'r{n.revision} of {n.id} is defeated by {", ".join(views[n.id].defeated_by)}, and a review '
-                             f'cannot overrule that. Revise the result with a draft, or dispute the verdict with a new '
-                             f'node: node new --challenges {views[n.id].defeated_by[0]}')
+            raise ValueError(f'r{n.revision} of {n.id} was found wrong by {", ".join(views[n.id].defeated_by)}, and a '
+                             f'review cannot overrule that. Revise the result with a draft, or dispute the verdict with '
+                             f'a new node: node new --conflicts {views[n.id].defeated_by[0]}')
         depends = n.depends
         if a.depends is not None:
             depends = id_list(a.depends, '--depends')
@@ -614,10 +754,12 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
         rev = n.revision
     else:
         outcome = a.outcome or 'DONE'
-        verdict = verdict_for(n, outcome, a.verdict)
+        if n.finding and outcome not in tree.SETTLING:
+            raise ValueError(f'a finding is DONE or ASSUMED; to withdraw {n.id}, retire it with node set')
+        wrong = wrong_for(n, outcome, a.wrong)
         depends = id_list(a.depends, '--depends') if a.depends is not None else n.depends
         body = candidate_body(source, submission)
-        proposed = replace(n, outcome=outcome, depends=depends, verdict=verdict)
+        proposed = replace(n, outcome=outcome, depends=depends, wrong=wrong)
         proposed.sections = tree.parse_text(n.id, tree.render_node(replace(proposed, revision=0), body), tree.Lint()).sections
         had, has = n.has_result, proposed.has_result
         if had and not has:
@@ -629,12 +771,12 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
             rev = 1 if has else 0
         else:
             changed = proposed.sections.get('result', '') != n.sections.get('result', '')
-            material = (a.material or set(depends) != set(n.depends) or verdict != n.verdict
+            material = (a.material or set(depends) != set(n.depends) or wrong != n.wrong
                         or (changed and not a.editorial))
             rev = n.revision + int(material)
             if rev == n.revision and outcome in tree.SETTLING and views[n.id].defeated_by:
-                raise ValueError(f'r{n.revision} of {n.id} is defeated by {", ".join(views[n.id].defeated_by)}; '
-                                 'an unchanged result stays defeated. Revise the result, or dispute the verdict')
+                raise ValueError(f'r{n.revision} of {n.id} was found wrong by {", ".join(views[n.id].defeated_by)}; '
+                                 'an unchanged result stays wrong. Revise the result, or dispute the verdict')
     proposed.revision = rev
     refuse_cycle(nodes, proposed)
     for d in proposed.depends:
@@ -675,7 +817,8 @@ def finish(root, a, n, source, nodes, claims, map_text, used, limit):
     sections = proposed.sections
     default = review_note if reviewing else sections.get('result' if settling else 'next operation') or ''
     summary = ' '.join((a.summary or default or outcome).split()[:40])
-    label_ = f'{n.id}@{rev} {"reviewed" if reviewing else outcome}' + (f' {proposed.verdict}' if proposed.verdict and not reviewing else '')
+    verdict = '' if reviewing or proposed.wrong is None else f' found {", ".join(proposed.wrong) or "none"} wrong'
+    label_ = f'{n.id}@{rev} {"reviewed" if reviewing else outcome}{verdict}'
     del claims[n.id]
     changes, shown = publish(root, writes, claims, map_text, used, before, acted=(n.id,), commit_now=False,
                              log=lambda ch: with_changes(f'{used}. {n.id}@{rev}: {summary}', ch))
@@ -695,12 +838,12 @@ def synthesize(root, a, nodes, claims):
     if text.startswith(SYNTHESIS_HEAD):
         text = text.split('\n', 1)[1].strip() if '\n' in text else ''
     views = tree.compute(nodes, None, root)
-    tops = tree.top_level(nodes)
+    tops = tree.synthesis_premises(nodes)
     if not tops:
-        raise ValueError('there are no top-level results to synthesise')
+        raise ValueError('there are no top-level results or findings to synthesise')
     unsettled = [k for k in tops if not views[k].settled]
     if unsettled and not a.provisional:
-        raise ValueError('top-level results are not settled: '
+        raise ValueError('top-level results or findings are not settled: '
                          + '; '.join(f'{k} is {views[k].state if nodes[k].outcome in tree.SETTLING else nodes[k].outcome}'
                                      for k in unsettled)
                          + '. Settle them first, or write a provisional synthesis with --provisional')
@@ -719,22 +862,28 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
     sub = p.add_subparsers(dest='cmd', required=True)
-    s = sub.add_parser('new', help='create a node from a body draft and print its ID')
-    s.add_argument('--title', required=True)
-    s.add_argument('--parent', required=True, metavar='NODE_OR_ROOT')
-    s.add_argument('--draft', type=Path, required=True, help='Markdown body starting with "## Task and local context"')
-    s.add_argument('--depends', help='the results this node uses, e.g. N002, N003')
+    s = sub.add_parser('new', help='create a node, conflict or finding from a body draft and print its ID')
+    s.add_argument('--title', required=True, help='for a finding, its statement in one line')
+    s.add_argument('--parent', metavar='NODE_OR_ROOT', help='required, except for a finding')
+    s.add_argument('--draft', type=Path, required=True,
+                   help='Markdown body starting with "## Task and local context", or "## Result" for a finding')
+    s.add_argument('--depends', help='the results this node uses, or a finding\'s support, e.g. N002, N003')
     kind = s.add_mutually_exclusive_group()
-    kind.add_argument('--challenges', metavar='NODE', help='make the node a challenge to this result')
-    kind.add_argument('--conflicts', metavar='NODES', help='make the node a record that these results disagree')
-    s.add_argument('--outcome', choices=('OPEN', 'BLOCKED'), default='OPEN')
+    kind.add_argument('--conflicts', metavar='NODES', help='make the node a dispute of these results')
+    kind.add_argument('--finding', action='store_true', help='record a finding: what settled results establish')
+    s.add_argument('--topic', help='a finding\'s topic')
+    s.add_argument('--outcome', choices=('OPEN', 'BLOCKED', 'DONE', 'ASSUMED'),
+                   help='OPEN (default) or BLOCKED; a finding is DONE (default) or ASSUMED')
     s.add_argument('--claim', metavar='OWNER', help='also claim the new node; prints the ID and the claim token')
+    s = sub.add_parser('known', help='the findings by topic, with what each rests on')
+    s.add_argument('query', nargs='*', help='words to match in topics and statements, or a node ID')
+    s.add_argument('--full', action='store_true', help='print each finding\'s Result')
     s = sub.add_parser('synthesize', help='write synthesis.md from a draft')
     s.add_argument('--draft', type=Path, required=True)
     s.add_argument('--provisional', action='store_true', help='write it although top-level results are not settled')
     s = sub.add_parser('restore', help='undo edits made to node files outside this tool')
     s.add_argument('ids', nargs='*', metavar='NODE', help='default: every unclaimed node edited outside the tool')
-    for cmd in ('show', 'related', 'claim', 'refresh', 'release', 'finish', 'set'):
+    for cmd in ('show', 'related', 'claim', 'refresh', 'release', 'finish', 'set', 'support'):
         s = sub.add_parser(cmd)
         s.add_argument('id', metavar='NODE')
         if cmd == 'related':
@@ -747,12 +896,15 @@ def main():
             s.add_argument('--claim', required=True, metavar='TOKEN')
         if cmd == 'release':
             s.add_argument('--reason', required=True)
+        if cmd == 'support':
+            s.add_argument('--by', required=True, metavar='NODES', help='settled results that support the finding')
+            s.add_argument('--note', required=True, help='what the support adds; recorded in the finding')
         if cmd == 'finish':
             submission = s.add_mutually_exclusive_group(required=True)
             submission.add_argument('--draft', type=Path, help='the node body from "## Task and local context" down, or the Result text alone')
             submission.add_argument('--review', metavar='REASON', help='the result stands after checking its current premises and evidence')
             s.add_argument('--outcome', choices=('DONE', 'ASSUMED', 'OPEN', 'BLOCKED'), help='default DONE')
-            s.add_argument('--verdict', help='a challenge: UPHELD or REJECTED; a conflict: RECONCILED or the parties found wrong')
+            s.add_argument('--wrong', metavar='NODES', help='a conflict finished DONE: the results it found wrong, or none')
             s.add_argument('--depends', help='replacement list of the results this node uses, e.g. N002, N003')
             s.add_argument('--summary', help='short cycle log entry')
             group = s.add_mutually_exclusive_group()
@@ -774,7 +926,7 @@ def main():
             restore(root, a, claims)
             return
         outside = [f'{nid} was {message}.' for nid, message in tree.outside_edits(root) if nid not in claims]
-        if outside and a.cmd not in ('show', 'related'):
+        if outside and a.cmd not in ('show', 'related', 'known'):
             raise ValueError('\n'.join(outside) + '\n' + OUTSIDE_HELP)
         if outside:
             print('Warning: ' + ' '.join(outside) + ' ' + OUTSIDE_HELP + '\n', file=sys.stderr)
@@ -785,6 +937,9 @@ def main():
             return
         if a.cmd == 'synthesize':
             synthesize(root, a, nodes, claims)
+            return
+        if a.cmd == 'known':
+            known(root, a, nodes, claims)
             return
         if not tree.ID_RE.fullmatch(a.id):
             raise ValueError('expected node id such as N014')
@@ -798,6 +953,8 @@ def main():
             related(root, n, nodes, claims, a.foundations)
         elif a.cmd == 'set':
             set_node(root, a, n, source, nodes, claims)
+        elif a.cmd == 'support':
+            support(root, a, n, source, nodes, claims)
         elif a.cmd == 'refresh':
             refresh(root, a, n, nodes, claims)
         elif a.cmd == 'release':

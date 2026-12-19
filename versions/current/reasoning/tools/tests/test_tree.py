@@ -41,6 +41,11 @@ def done(nid, checked='', result='Value.', **kw):
                 extra=(f'Checked: {checked}\n' if checked else '') + kw.pop('extra', ''), **kw)
 
 
+def finding(nid, depends, checked, topic='Rates', outcome='DONE', revision=1, title='Rates are stable'):
+    return (f'# {nid} — {title}\nKind: finding\nTopic: {topic}\nOutcome: {outcome}\nRevision: {revision}\n'
+            f'Depends on: {depends}\nChecked: {checked}\n\n## Result\nFinding: {title}.\n')
+
+
 class TreeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -146,12 +151,12 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(s['N002'], 'NEEDS_REVIEW')
         self.assertIn('N001 is now r2; checked r1', v['N002'].reasons)
 
-    def test_held_comes_before_review_and_lifts_by_early_cutoff(self):
+    def test_waiting_comes_before_review_and_lifts_by_early_cutoff(self):
         # N003 rests on N002, which rests on N001; N001 has moved to r2.
         specs = {'N001': done('N001', revision=2), 'N002': done('N002', depends='N001', checked='N001@1'),
                  'N003': done('N003', depends='N002', checked='N002@1')}
         s, v = self.states(specs)
-        self.assertEqual((s['N002'], s['N003']), ('NEEDS_REVIEW', 'HELD'))
+        self.assertEqual((s['N002'], s['N003']), ('NEEDS_REVIEW', 'WAITING'))
         self.assertEqual(v['N003'].blockers, ['N002'])
         specs['N002'] = done('N002', depends='N001', checked='N001@2')  # reviewed, revision kept
         s, _ = self.states(specs)
@@ -161,20 +166,20 @@ class TreeTests(unittest.TestCase):
         specs = {'N001': done('N001', revision=2), 'N002': done('N002', depends='N001', checked='N001@1'),
                  'N003': done('N003', depends='N001, N002', checked='N001@1, N002@1')}
         s, _ = self.states(specs)
-        self.assertEqual(s['N003'], 'HELD')  # not reviewed against a new N001 beside an old N002
+        self.assertEqual(s['N003'], 'WAITING')  # not reviewed against a new N001 beside an old N002
         specs['N002'] = done('N002', depends='N001', checked='N001@2', revision=2, result='Changed.')
         s, v = self.states(specs)
         self.assertEqual(s['N003'], 'NEEDS_REVIEW')
         self.assertEqual(len(v['N003'].reasons), 2)
 
-    def test_children_are_premises_except_challenges_and_conflicts(self):
+    def test_children_are_premises_except_conflicts(self):
         specs = {'N001': done('N001', checked='N002@1'), 'N002': done('N002', parent='N001'),
-                 'N003': node('N003', parent='N001', extra='Challenges: N002')}
+                 'N003': node('N003', parent='N001', extra='Conflicts: N002')}
         s, _ = self.states(specs)
-        self.assertEqual(s['N001'], 'RESOLVED')  # the open challenge child does not hold it
+        self.assertEqual(s['N001'], 'RESOLVED')  # the open conflict child does not hold it
         specs['N004'] = node('N004', parent='N001')
         s, v = self.states(specs)
-        self.assertEqual(s['N001'], 'HELD')  # a new ordinary child must be integrated
+        self.assertEqual(s['N001'], 'WAITING')  # a new ordinary child must be integrated
         specs['N004'] = done('N004', parent='N001')
         s, v = self.states(specs)
         self.assertEqual(s['N001'], 'NEEDS_REVIEW')
@@ -189,38 +194,43 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(s['N001'], 'NEEDS_REVIEW')
         self.assertIn('N002 was checked but is no longer a premise', v['N001'].reasons)
 
-    def test_upheld_challenge_defeats_only_the_revision_it_examined(self):
+    def test_open_parent_is_ready_but_names_its_unsettled_children(self):
+        s, v = self.states({'N001': node(), 'N002': node('N002', parent='N001'), 'N003': done('N003', parent='N001')})
+        self.assertEqual(s['N001'], 'READY')
+        self.assertEqual(v['N001'].reasons, ['children N002 not settled'])
+
+    def test_a_dispute_that_finds_a_result_wrong_defeats_only_the_revision_it_examined(self):
         specs = {'N001': done('N001'), 'N002': done('N002', depends='N001', checked='N001@1'),
-                 'N003': done('N003', checked='N001@1', extra='Challenges: N001\nVerdict: UPHELD')}
+                 'N003': done('N003', checked='N001@1', extra='Conflicts: N001\nFound wrong: N001')}
         s, v = self.states(specs)
-        self.assertEqual((s['N001'], s['N002']), ('NEEDS_REVIEW', 'HELD'))
+        self.assertEqual((s['N001'], s['N002']), ('NEEDS_REVIEW', 'WAITING'))
         self.assertEqual(v['N001'].defeated_by, ['N003'])
         specs['N001'] = done('N001', revision=2, result='Corrected.')
         s, _ = self.states(specs)
         self.assertEqual((s['N001'], s['N002']), ('RESOLVED', 'NEEDS_REVIEW'))
 
-    def test_an_unsettled_upheld_challenge_holds_its_target(self):
+    def test_an_unsettled_verdict_holds_its_target(self):
         specs = {'N001': done('N001'), 'N004': done('N004', revision=2),
-                 'N003': done('N003', depends='N004', checked='N001@1, N004@1', extra='Challenges: N001\nVerdict: UPHELD')}
+                 'N003': done('N003', depends='N004', checked='N001@1, N004@1', extra='Conflicts: N001\nFound wrong: N001')}
         s, v = self.states(specs)
-        self.assertEqual((s['N003'], s['N001']), ('NEEDS_REVIEW', 'HELD'))
+        self.assertEqual((s['N003'], s['N001']), ('NEEDS_REVIEW', 'WAITING'))
         self.assertIn('N003 finds r1 wrong but is NEEDS_REVIEW', v['N001'].reasons)
 
-    def test_a_defeated_challenge_holds_its_target_until_reworked(self):
+    def test_a_dispute_found_wrong_holds_its_target_until_reworked(self):
         specs = {'N001': done('N001'),
-                 'N002': done('N002', checked='N001@1', extra='Challenges: N001\nVerdict: UPHELD'),
-                 'N003': done('N003', checked='N002@1', extra='Challenges: N002\nVerdict: UPHELD')}
+                 'N002': done('N002', checked='N001@1', extra='Conflicts: N001\nFound wrong: N001'),
+                 'N003': done('N003', checked='N002@1', extra='Conflicts: N002\nFound wrong: N002')}
         s, _ = self.states(specs)
-        self.assertEqual((s['N002'], s['N001']), ('NEEDS_REVIEW', 'HELD'))
+        self.assertEqual((s['N002'], s['N001']), ('NEEDS_REVIEW', 'WAITING'))
         specs['N002'] = done('N002', checked='N001@1', revision=2, result='On reflection it stands.',
-                             extra='Challenges: N001\nVerdict: REJECTED')
+                             extra='Conflicts: N001\nFound wrong: none')
         s, v = self.states(specs)
         self.assertEqual((s['N002'], s['N001']), ('RESOLVED', 'RESOLVED'))
         self.assertEqual(v['N001'].withstood, ['N002'])
 
-    def test_open_challenge_changes_nothing(self):
-        s, _ = self.states({'N001': done('N001'), 'N002': node('N002', extra='Challenges: N001')})
-        self.assertEqual(s['N001'], 'RESOLVED')
+    def test_an_open_dispute_contests_but_changes_no_state(self):
+        s, v = self.states({'N001': done('N001'), 'N002': node('N002', extra='Conflicts: N001')})
+        self.assertEqual((s['N001'], v['N001'].standing), ('RESOLVED', 'contested by N002'))
 
     def test_unresolved_conflict_contests_its_parties_and_what_rests_on_them(self):
         specs = {'N001': done('N001'), 'N002': done('N002'), 'N003': done('N003', depends='N002', checked='N002@1'),
@@ -229,11 +239,12 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(s['N003'], 'RESOLVED')  # workflow is unaffected
         self.assertEqual(v['N003'].contested, ['N004'])
         self.assertEqual(v['N005'].standing, 'established')
-        specs['N004'] = done('N004', checked='N001@1, N002@1', extra='Conflicts: N001, N002\nVerdict: N002')
+        specs['N004'] = done('N004', checked='N001@1, N002@1', extra='Conflicts: N001, N002\nFound wrong: N002')
         s, v = self.states(specs)
-        self.assertEqual((s['N001'], s['N002'], s['N003']), ('RESOLVED', 'NEEDS_REVIEW', 'HELD'))
+        self.assertEqual((s['N001'], s['N002'], s['N003']), ('RESOLVED', 'NEEDS_REVIEW', 'WAITING'))
         self.assertEqual(v['N003'].contested, [])
-        specs['N004'] = done('N004', checked='N001@1, N002@1', extra='Conflicts: N001, N002\nVerdict: RECONCILED')
+        self.assertEqual(v['N001'].withstood, ['N004'])
+        specs['N004'] = done('N004', checked='N001@1, N002@1', extra='Conflicts: N001, N002\nFound wrong: none')
         s, _ = self.states(specs)
         self.assertEqual(s['N002'], 'RESOLVED')
 
@@ -271,11 +282,11 @@ class TreeTests(unittest.TestCase):
 
     # ------------------------------------------------------------ lint
 
-    def test_circular_support_includes_challenges(self):
+    def test_circular_support_includes_disputes(self):
         for specs in ({'N001': done('N001', depends='N002', checked='N002@1'), 'N002': done('N002', depends='N001', checked='N001@1')},
-                      {'N001': done('N001'), 'N002': node('N002', depends='N001', extra='Challenges: N001')},
-                      {'N001': done('N001', checked='N002@1', extra='Challenges: N002\nVerdict: UPHELD'),
-                       'N002': done('N002', checked='N001@1', extra='Challenges: N001\nVerdict: UPHELD')}):
+                      {'N001': done('N001'), 'N002': node('N002', depends='N001', extra='Conflicts: N001')},
+                      {'N001': done('N001', checked='N002@1', extra='Conflicts: N002\nFound wrong: N002'),
+                       'N002': done('N002', checked='N001@1', extra='Conflicts: N001\nFound wrong: N001')}):
             with self.subTest(specs=sorted(specs)):
                 nodes, lint = self.check(specs)
                 self.assertTrue(any('circular support' in m for _, _, m in lint.items), lint.items)
@@ -287,14 +298,13 @@ class TreeTests(unittest.TestCase):
         self.assertTrue(any('parent cycle' in m for _, _, m in lint.items))
         self.assertIn('unrooted', '\n'.join(tree.render_tree(nodes, tree.compute(nodes, None, self.root))))
 
-    def test_verdicts_belong_to_finished_challenges_and_conflicts(self):
-        cases = [(done('N002', checked='N001@1', extra='Challenges: N001'), 'needs a verdict'),
-                 (done('N002', checked='N001@1', extra='Challenges: N001\nVerdict: MAYBE'), 'UPHELD or REJECTED'),
-                 (node('N002', extra='Challenges: N001\nVerdict: UPHELD'), 'only a challenge or conflict finished DONE'),
-                 (done('N002', extra='Verdict: UPHELD'), 'only a challenge or conflict has a verdict'),
-                 (done('N002', extra='Conflicts: N001, N003\nVerdict: N009'), 'RECONCILED or the parties'),
-                 (done('N002', outcome='ASSUMED', checked='N001@1', extra='Challenges: N001'), 'not ASSUMED'),
-                 (node('N002', extra='Conflicts: N001'), 'at least two')]
+    def test_verdicts_belong_to_finished_conflicts(self):
+        cases = [(done('N002', checked='N001@1', extra='Conflicts: N001'), "records 'Found wrong'"),
+                 (done('N002', checked='N001@1', extra='Conflicts: N001\nFound wrong: N003'), 'names only results'),
+                 (node('N002', extra='Conflicts: N001\nFound wrong: N001'), 'only a conflict finished DONE'),
+                 (done('N002', extra='Found wrong: none'), "only a conflict records 'Found wrong'"),
+                 (done('N002', outcome='ASSUMED', checked='N001@1', extra='Conflicts: N001'), 'not ASSUMED'),
+                 (node('N002', extra='Conflicts: none'), 'at least one result')]
         for text, message in cases:
             with self.subTest(message=message):
                 _, lint = self.check({'N001': done('N001'), 'N003': done('N003'), 'N002': text})
@@ -303,7 +313,7 @@ class TreeTests(unittest.TestCase):
     def test_missing_targets_and_future_checks_are_errors(self):
         _, lint = self.check({'N001': done('N001', depends='N009', checked='N009@1'),
                               'N002': done('N002', depends='N001', checked='N001@4'),
-                              'N003': node('N003', extra='Challenges: N004'), 'N004': node('N004')})
+                              'N003': node('N003', extra='Conflicts: N004'), 'N004': node('N004')})
         messages = ' | '.join(m for _, _, m in lint.items)
         for expected in ('depends on N009, which does not exist', 'N001 is only at revision 1',
                          'examines N004, which has no result'):
@@ -312,6 +322,74 @@ class TreeTests(unittest.TestCase):
     def test_old_claims_warn(self):
         _, lint = self.check({'N001': node()}, cycle=20, claims={'N001': {'owner': 'x', 'cycle': 3, 'generation': 'g'}})
         self.assertTrue(any('--reclaim g' in m for _, _, m in lint.items))
+
+    # ------------------------------------------------------------ findings
+
+    def test_a_finding_has_a_topic_and_support_but_no_parent(self):
+        n, lint = self.parse(finding('N001', 'N002', 'N002@1'))
+        self.assertEqual((n.kind, n.topic, n.parent), ('finding', 'Rates', None))
+        self.assertEqual([m for _, _, m in lint.items], [])
+        self.assertEqual(tree.render_node(n, tree.body_of(finding('N001', 'N002', 'N002@1'))),
+                         finding('N001', 'N002', 'N002@1'))
+        cases = [(finding('N001', 'N002', 'N002@1').replace('Topic: Rates\n', ''), "needs a 'Topic:'"),
+                 (finding('N001', 'N002', 'N002@1').replace('Revision: 1\n', 'Revision: 1\nParent: root\n'), 'no parent'),
+                 (finding('N001', 'N002', 'N002@1', outcome='OPEN'), 'DONE, ASSUMED or RETIRED'),
+                 (node(extra='Topic: Rates'), 'only a finding has a topic'),
+                 (finding('N001', 'N002', 'N002@1').replace('## Result\nFinding: Rates are stable.\n', '## Basis\nx\n'),
+                  "'## Result'")]
+        for text, message in cases:
+            with self.subTest(message=message):
+                _, lint = self.parse(text)
+                self.assertTrue(any(message in m for _, _, m in lint.items), lint.items)
+        _, lint = self.check({'N001': finding('N001', 'none', ''), 'N002': node('N002', parent='N001')})
+        messages = ' | '.join(m for _, _, m in lint.items)
+        self.assertIn('rests on at least one result', messages)
+        self.assertIn('a finding has no children', messages)
+
+    def test_a_finding_tracks_its_support_like_any_result(self):
+        specs = {'N001': done('N001'), 'N002': done('N002', outcome='ASSUMED'),
+                 'N003': finding('N003', 'N001, N002', 'N001@1, N002@1')}
+        s, v = self.states(specs)
+        self.assertEqual((s['N003'], v['N003'].standing), ('RESOLVED', 'conditional on N002'))
+        specs['N001'] = done('N001', revision=2, result='Revised.')
+        s, v = self.states(specs)
+        self.assertEqual((s['N003'], v['N003'].reasons), ('NEEDS_REVIEW', ['N001 is now r2; checked r1']))
+        nodes, _ = self.check(specs)
+        self.assertEqual(tree.unattached(nodes, v), [])
+        self.assertEqual(tree.synthesis_premises(nodes), ['N001', 'N002', 'N003'])
+        self.assertNotIn('N003', '\n'.join(tree.render_tree(nodes, v)))
+        self.assertIn('Findings: 1 in 1 topic; not settled: N003', tree.findings_line(nodes, v))
+
+    # ------------------------------------------------------------ the map
+
+    def test_the_queue_lists_titles_and_folds_long_lists(self):
+        specs = {f'N{i:03d}': node(f'N{i:03d}') for i in range(1, 21)}
+        nodes, lint = self.check(specs)
+        views = tree.compute(nodes, None, self.root)
+        lines = tree.queue(nodes, views)
+        self.assertEqual(lines[0], '- **READY** (20):')
+        self.assertEqual(lines[1], '  - N001 A bounded question')
+        self.assertEqual(lines[tree.LIST_ITEMS + 1], '  - and 5 more; tree.py --check lists them all')
+        self.assertEqual(len(tree.queue(nodes, views, limit=None)), 20 + 6)
+
+    def test_a_deep_tree_folds_into_counts(self):
+        specs = {'N001': node()}
+        for i in range(2, 12):
+            specs[f'N{i:03d}'] = node(f'N{i:03d}', parent='N001')
+        for i in range(12, 112):
+            specs[f'N{i:03d}'] = node(f'N{i:03d}', parent=f'N{2 + (i - 12) // 10:03d}')
+        nodes, _ = self.check(specs)
+        out = tree.render_tree(nodes, tree.compute(nodes, None, self.root))
+        self.assertLessEqual(len(out), tree.TREE_LINES)
+        self.assertIn('(+10 below: 10 READY)', out[2])
+
+    def test_a_long_current_picture_is_a_warning(self):
+        lint = tree.Lint()
+        tree.map_lint('# Map\n\n## Current picture\n' + 'word ' * 900 + '\n\n## Tree\n', lint)
+        self.assertEqual(lint.items, [])
+        tree.map_lint('# Map\n\n## Current picture\n' + 'word ' * 1100 + '\n\n## Tree\n', lint)
+        self.assertEqual((lint.items[0][0], lint.errors), ('WARN', 0))
+        self.assertIn('1100 words', lint.items[0][2])
 
     # ------------------------------------------------------------ synthesis
 
@@ -340,7 +418,7 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(generated.count('## Tree'), 1)
         self.assertEqual(generated.count(tree.BEGIN), 1)
         self.assertIn('Synthesis: not written.', generated)
-        self.assertIn('- **READY**: N001', generated)
+        self.assertIn('- **READY** (1):\n  - N001 A bounded question', generated)
         self.assertEqual(self.cli().returncode, 0)
         self.assertEqual(p.read_text(), generated)
 

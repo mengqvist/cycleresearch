@@ -115,10 +115,11 @@ class HandoffTests(unittest.TestCase):
         self.assertIn('does not exist', self.refused('new', '--title', 'x', '--parent', 'N009', '--draft', self.inv.draft(BODY)))
         self.assertIn('Done when', self.refused('new', '--title', 'x', '--parent', 'root',
                                                 '--draft', self.inv.draft('## Task and local context\nOnly this.\n')))
-        self.assertIn('no result to examine', self.refused('new', '--title', 'x', '--parent', 'root', '--challenges', 'N001',
+        self.assertIn('no result to dispute', self.refused('new', '--title', 'x', '--parent', 'root', '--conflicts', 'N001',
                                                            '--draft', self.inv.draft(BODY)))
-        self.assertIn('at least two', self.refused('new', '--title', 'x', '--parent', 'root', '--conflicts', 'N001',
-                                                   '--draft', self.inv.draft(BODY)))
+        self.assertIn('--parent is required', self.refused('new', '--title', 'x', '--draft', self.inv.draft(BODY)))
+        self.assertIn('starts OPEN or BLOCKED', self.refused('new', '--title', 'x', '--parent', 'root', '--outcome', 'DONE',
+                                                             '--draft', self.inv.draft(BODY)))
         self.assertEqual(self.new(), 'N002')
 
     def test_new_with_a_result_starts_at_revision_one_and_can_claim(self):
@@ -170,8 +171,8 @@ class HandoffTests(unittest.TestCase):
         draft = self.inv.draft(BODY)
         out = self.inv.run('new', '--title', 'More', '--parent', p, '--draft', draft)
         self.assertIn('put the node beside it', out.stderr)
-        self.assertIn('N002 created → N001 HELD', out.stderr)
-        self.assertEqual(self.states(p), ('HELD',))
+        self.assertIn('N002 created → N001 WAITING', out.stderr)
+        self.assertEqual(self.states(p), ('WAITING',))
         self.work('N002')
         self.assertEqual(self.states(p), ('NEEDS_REVIEW',))
         self.assertIn('not checked', self.inv.views()[p].reasons[0])
@@ -185,7 +186,7 @@ class HandoffTests(unittest.TestCase):
         self.work(p, 'Integrated.')
         x = self.new('root', '--depends', p)
         self.work(x, 'Built on P.')
-        self.assertIn('N002@2 DONE (cycle 4) → N001 NEEDS_REVIEW, N003 HELD', self.work(a, 'Revised.', reopen=True))
+        self.assertIn('N002@2 DONE (cycle 4) → N001 NEEDS_REVIEW, N003 WAITING', self.work(a, 'Revised.', reopen=True))
         self.assertTrue((self.root / '.handoff/history/N002@1.md').exists())
         self.assertIn('nothing here can be done until those settle', self.refused('claim', x, '--owner', 't'))
         self.assertIn('N001@1 reviewed (cycle 5) → N003 RESOLVED', self.review(p, 'The revision does not change it'))
@@ -203,7 +204,7 @@ class HandoffTests(unittest.TestCase):
         x = self.new('root', '--depends', a)
         self.work(x)
         self.work(a, 'Not settled after all.', '--outcome', 'OPEN', reopen=True)
-        self.assertEqual(self.states(x), ('HELD',))
+        self.assertEqual(self.states(x), ('WAITING',))
         message = self.refused('finish', x, '--claim', self.claim(x, '--reopen'), '--review', 'fine')
         self.assertIn('premise N001 is OPEN', message)
 
@@ -252,45 +253,44 @@ class HandoffTests(unittest.TestCase):
         self.assertIn('Checked: N002@1\n', self.inv.text(p))
         self.assertEqual(self.inv.state(p), 'RESOLVED')
 
-    # ------------------------------------------------------------ challenges
+    # ------------------------------------------------------------ conflicts
 
-    def test_upheld_challenge_defeats_until_the_result_is_revised(self):
+    def test_a_dispute_found_right_holds_the_result_wrong_until_it_is_revised(self):
         h = self.new()
         self.work(h, 'H holds.')
         x = self.new('root', '--depends', h)
         self.work(x)
-        self.assertIn('circular support', self.refused('new', '--title', 'c', '--parent', 'root', '--challenges', h,
+        self.assertIn('circular support', self.refused('new', '--title', 'c', '--parent', 'root', '--conflicts', h,
                                                        '--depends', h, '--draft', self.inv.draft(BODY)))
-        c = self.new('root', '--challenges', h)
+        c = self.new('root', '--conflicts', h)
+        self.assertEqual(self.inv.views()[x].contested, [c])  # an open dispute contests what rests on H
         token = self.claim(c)
-        self.assertIn('needs --verdict', self.refused('finish', c, '--claim', token, '--draft', self.inv.draft('H fails.')))
-        self.assertIn('N001 NEEDS_REVIEW, N002 HELD', self.finish(c, token, 'H fails on case 3.', '--verdict', 'upheld'))
+        self.assertIn('needs --wrong', self.refused('finish', c, '--claim', token, '--draft', self.inv.draft('H fails.')))
+        self.assertIn('N001 NEEDS_REVIEW, N002 WAITING', self.finish(c, token, 'H fails on case 3.', '--wrong', h))
         token = self.claim(h)
         self.assertIn('cannot overrule', self.refused('finish', h, '--claim', token, '--review', 'I disagree'))
-        self.assertIn('stays defeated', self.refused('finish', h, '--claim', token, '--draft', self.inv.draft('H holds.')))
+        self.assertIn('stays wrong', self.refused('finish', h, '--claim', token, '--draft', self.inv.draft('H holds.')))
         self.assertIn('N001@2 DONE', self.finish(h, token, 'H holds except case 3.'))
         self.assertEqual(self.states(h, x), ('RESOLVED', 'NEEDS_REVIEW'))
-        self.assertIn('answered by r2', (self.root / 'map.md').read_text())
+        self.assertIn(f'conflict over {h}: found {h} wrong', (self.root / 'map.md').read_text())
 
-    def test_rejected_challenge_is_scrutiny_on_record(self):
+    def test_a_dispute_found_wrong_leaves_scrutiny_on_record(self):
         h = self.new()
         self.work(h)
-        c = self.new('root', '--challenges', h)
-        self.work(c, 'The objection fails.', '--verdict', 'REJECTED')
+        c = self.new('root', '--conflicts', h)
+        self.assertIn('found none wrong', self.work(c, 'The objection fails.', '--wrong', 'none'))
         self.assertEqual(self.inv.state(h), 'RESOLVED')
         self.assertIn('Withstood: N002', self.ok('show', h))
 
-    def test_a_challenge_to_a_challenge(self):
+    def test_a_dispute_of_a_dispute(self):
         h = self.new()
         self.work(h)
-        c = self.new('root', '--challenges', h)
-        self.work(c, 'H fails.', '--verdict', 'UPHELD')
-        d = self.new('root', '--challenges', c)
-        self.assertIn('N001 HELD, N002 NEEDS_REVIEW', self.work(d, 'The objection misreads H.', '--verdict', 'UPHELD'))
-        self.work(c, 'On reflection, H stands.', '--verdict', 'REJECTED')
+        c = self.new('root', '--conflicts', h)
+        self.work(c, 'H fails.', '--wrong', h)
+        d = self.new('root', '--conflicts', c)
+        self.assertIn('N001 WAITING, N002 NEEDS_REVIEW', self.work(d, 'The objection misreads H.', '--wrong', c))
+        self.work(c, 'On reflection, H stands.', '--wrong', 'none')
         self.assertEqual(self.states(h, c), ('RESOLVED', 'RESOLVED'))
-
-    # ------------------------------------------------------------ conflicts
 
     def test_conflict_contests_until_settled_and_can_find_a_party_wrong(self):
         a, b = self.new(), self.new()
@@ -306,10 +306,74 @@ class HandoffTests(unittest.TestCase):
         self.assertIn('Unresolved conflicts**: N004 over N001, N002 (BLOCKED)', (self.root / 'map.md').read_text())
         self.ok('set', k, '--outcome', 'OPEN', '--reason', 'The data arrived.')
         token = self.claim(k)
-        self.assertIn('RECONCILED or some of its parties', self.refused('finish', k, '--claim', token, '--draft',
-                                                                         self.inv.draft('x'), '--verdict', 'N003'))
-        self.assertIn('N002 NEEDS_REVIEW, N003 HELD', self.finish(k, token, 'The new data favour A.', '--verdict', b))
+        self.assertIn('names only results the conflict disputes', self.refused('finish', k, '--claim', token, '--draft',
+                                                                               self.inv.draft('x'), '--wrong', 'N003'))
+        self.assertIn('N002 NEEDS_REVIEW, N003 WAITING', self.finish(k, token, 'The new data favour A.', '--wrong', b))
         self.assertEqual(self.inv.views()[x].contested, [])
+
+    # ------------------------------------------------------------ findings
+
+    def finding(self, depends, title='Rates are stable', topic='Rates', *args):
+        return self.ok('new', '--finding', '--topic', topic, '--title', title, '--depends', depends,
+                       '--draft', self.inv.draft(f'## Result\nFinding: {title}.\nBasis: {depends}.\n'), *args)
+
+    def test_findings_record_what_settled_results_establish(self):
+        a, b, c = self.new(), self.new(), self.new()
+        self.work(a, 'Rate 4.'), self.work(b, 'Rate 4.1.')
+        self.assertIn('N003 is not settled (OPEN)', self.refused('new', '--finding', '--topic', 'Rates', '--title', 'x',
+                                                                 '--depends', f'{a}, {c}', '--draft',
+                                                                 self.inv.draft('## Result\nx\n')))
+        f = self.finding(a)
+        self.assertIn('Kind: finding\nTopic: Rates\nOutcome: DONE\nRevision: 1\nDepends on: N001\nChecked: N001@1',
+                      self.inv.text(f))
+        self.assertIn(f'{b} now supports {f}', self.ok('support', f, '--by', b, '--note', 'An independent rerun.'))
+        self.assertIn('## Support added (cycle 2)\nN002: An independent rerun.', self.inv.text(f))
+        self.assertIn('Revision: 1', self.inv.text(f))  # support does not change what the finding states
+        self.assertIn('already supports', self.refused('support', f, '--by', b, '--note', 'again'))
+        self.assertIn('not settled', self.refused('support', f, '--by', c, '--note', 'x'))
+        self.assertIn('not a finding', self.refused('support', a, '--by', b, '--note', 'x'))
+        known = self.ok('known')
+        self.assertIn('## Rates (1)\n- N004 r1  Rates are stable\n    rests on N001, N002', known)
+        self.assertIn('Settled results no finding rests on (0): none', known)
+        self.assertIn(f'{f} NEEDS_REVIEW', self.work(a, 'Rate 4.2.', reopen=True))
+        self.assertIn('NEEDS_REVIEW: N001 is now r2; checked r1', self.ok('known', 'rates'))
+        self.review(f, 'Still stable within the stated range')
+        self.assertEqual(self.inv.state(f), 'RESOLVED')
+        self.assertIn('Finding N004:', self.ok('known', f))
+        self.assertIn('Findings resting on N002:\n\n## Rates', self.ok('known', b))
+
+    def test_findings_have_topics_not_parents_and_settle_or_retire(self):
+        a = self.new()
+        self.work(a)
+        draft = self.inv.draft('## Result\nx\n')
+        self.assertIn('needs --topic', self.refused('new', '--finding', '--title', 'x', '--depends', a, '--draft', draft))
+        self.assertIn('no parent', self.refused('new', '--finding', '--topic', 'T', '--title', 'x', '--depends', a,
+                                                '--parent', 'root', '--draft', draft))
+        self.assertIn('at least one result', self.refused('new', '--finding', '--topic', 'T', '--title', 'x', '--draft', draft))
+        f = self.finding(a, topic='Rates')
+        p = self.inv.run('new', '--finding', '--topic', 'rates', '--title', 'Another', '--depends', a, '--draft', draft)
+        self.assertEqual(p.stderr, '')  # the same topic, so no note
+        self.assertIn('Topic: Rates', self.inv.text(p.stdout.strip()))  # and one spelling of it
+        p = self.inv.run('new', '--finding', '--topic', 'Costs', '--title', 'A third', '--depends', a, '--draft', draft)
+        self.assertIn('New topic "Costs". Existing topics: Rates.', p.stderr)
+        self.assertIn('findings have topics', self.refused('set', f, '--parent', 'root', '--reason', 'x'))
+        self.assertIn('no children', self.refused('new', '--title', 'x', '--parent', f, '--draft', self.inv.draft(BODY)))
+        token = self.claim(f, '--reopen')
+        self.assertIn('retire it with node set', self.refused('finish', f, '--claim', token, '--draft',
+                                                               self.inv.draft('x'), '--outcome', 'OPEN'))
+        self.ok('release', f, '--claim', token, '--reason', 'No change.')
+        self.ok('set', f, '--outcome', 'RETIRED', '--reason', 'Superseded by a sharper statement.')
+        self.assertNotIn(f'- {f} ', self.ok('known'))
+
+    def test_the_synthesis_answers_to_the_findings(self):
+        a = self.new()
+        self.work(a)
+        self.ok('synthesize', '--draft', self.inv.draft('Answer.'))
+        f = self.finding(a)
+        self.assertIn(f'Synthesis: NEEDS_REVIEW ({f} is a finding the synthesis has not covered)',
+                      (self.root / 'map.md').read_text())
+        self.ok('synthesize', '--draft', self.inv.draft('Answer, citing the finding.'))
+        self.assertIn(f'premises {a}@1, {f}@1', (self.root / 'synthesis.md').read_text())
 
     # ------------------------------------------------------------ assumptions, evidence, synthesis
 
@@ -482,25 +546,36 @@ class RandomSequenceTests(unittest.TestCase):
             with_result = [k for k in live if nodes[k].revision]
             views = inv.views(claims=False)
             by_state = lambda *states: [k for k in live if views[k].state in states]
-            action = rnd.choice(['new', 'new', 'work', 'work', 'work', 'work', 'review', 'review', 'set', 'refresh'])
+            action = rnd.choice(['new', 'new', 'work', 'work', 'work', 'work', 'review', 'review', 'set', 'refresh',
+                                 'finding', 'support'])
+            settled = [k for k in live if views[k].settled and nodes[k].kind == 'node']
+            found = [k for k in live if nodes[k].kind == 'finding']
             args = None
             if action == 'new' or not nodes:
                 args = ['new', '--title', f'Step {step}', '--parent', rnd.choice(['root', 'root', *live]),
                         '--draft', inv.draft(BODY + (f'\n## Result\nProvisional {step}.\n' if rnd.random() < 0.2 else ''))]
                 if live and rnd.random() < 0.4:
                     args += ['--depends', ', '.join(rnd.sample(live, min(len(live), rnd.randint(1, 2))))]
-                if with_result and rnd.random() < 0.2:
-                    args += ['--challenges', rnd.choice(with_result)]
-                elif len(with_result) > 1 and rnd.random() < 0.15:
-                    args += ['--conflicts', ', '.join(rnd.sample(with_result, 2))]
-                    if rnd.random() < 0.5:
+                if with_result and rnd.random() < 0.3:
+                    args += ['--conflicts', ', '.join(rnd.sample(with_result, min(len(with_result), rnd.randint(1, 2))))]
+                    if rnd.random() < 0.3:
                         args += ['--outcome', 'BLOCKED']
+            elif action == 'finding' and (settled or live):
+                pool = settled if settled and rnd.random() < 0.85 else live
+                args = ['new', '--finding', '--topic', rnd.choice(['Rates', 'Costs']), '--title', f'Finding {step}',
+                        '--depends', ', '.join(rnd.sample(pool, min(len(pool), rnd.randint(1, 2)))),
+                        '--draft', inv.draft(f'## Result\nFinding {step}.\n')]
+                if rnd.random() < 0.2:
+                    args += ['--outcome', 'ASSUMED']
+            elif action == 'support' and found and (settled or live):
+                pool = settled if settled and rnd.random() < 0.85 else live
+                args = ['support', rnd.choice(found), '--by', rnd.choice(pool), '--note', f'Step {step}.']
             elif action == 'set':
                 nid = rnd.choice(list(nodes))
                 args = ['set', nid, '--reason', f'Step {step}.']
                 args += (['--outcome', rnd.choice(['RETIRED', 'BLOCKED', 'OPEN', 'OPEN'])] if rnd.random() < 0.7
                          else ['--parent', rnd.choice(['root', *nodes])])
-            elif action == 'refresh' and tokens:
+            elif action in ('refresh', 'finding', 'support') and tokens:
                 nid = rnd.choice(list(tokens))
                 args = ['refresh', nid, '--claim', tokens[nid]]
             else:
@@ -520,13 +595,12 @@ class RandomSequenceTests(unittest.TestCase):
                     args = ['finish', nid, '--claim', tokens[nid], '--review', f'Step {step} checked it.']
                 else:
                     same = n.sections.get('result') if n.revision and rnd.random() < 0.3 else None
-                    outcome = rnd.choice(['DONE', 'DONE', 'DONE', 'ASSUMED', 'OPEN'])
+                    outcome = rnd.choice(['DONE', 'DONE', 'DONE', 'ASSUMED', 'OPEN'] if n.kind != 'finding'
+                                         else ['DONE', 'DONE', 'ASSUMED', 'OPEN'])
                     args = ['finish', nid, '--claim', tokens[nid], '--draft', inv.draft(same or f'Result at step {step}.'),
                             '--outcome', outcome]
-                    if n.kind == 'challenge' and outcome == 'DONE':
-                        args += ['--verdict', rnd.choice(['UPHELD', 'REJECTED'])]
-                    elif n.kind == 'conflict' and outcome == 'DONE':
-                        args += ['--verdict', rnd.choice(['RECONCILED', *n.conflicts])]
+                    if n.kind == 'conflict' and outcome == 'DONE':
+                        args += ['--wrong', rnd.choice(['none', *n.conflicts])]
                     if rnd.random() < 0.2 and live:
                         args += ['--depends', rnd.choice(live)]
             before_files = self.snapshot(inv)
@@ -559,13 +633,13 @@ class RandomSequenceTests(unittest.TestCase):
                 for p in tree.premises(n, nodes):
                     self.assertTrue(views[p].settled, f'{where}: {k} RESOLVED on unsettled {p}')
                     self.assertEqual(n.checked.get(p), nodes[p].revision, f'{where}: {k} RESOLVED on stale {p}')
-            if v.state in ('WAITING', 'HELD'):
+            if v.state == 'WAITING':
                 self.assertTrue(self.can_progress(k, views, set()), f'{where}: {k} is {v.state} with no way forward')
         if args[0] == 'finish' and args[3] == '--review':
             for k, v in views.items():
                 if k != args[1] and k in before and before[k].state == 'RESOLVED':
                     self.assertEqual(v.state, 'RESOLVED', f'{where}: a review made {k} worse')
-        # A command reports the state changes it caused at the end of its first line: '... → N004 HELD, N005 READY'.
+        # A command reports the state changes it caused at the end of its first line: '... → N004 WAITING, N005 READY'.
         tail = out.split('\n')[0].rsplit(' → ', 1)[-1].split(', ')
         state = re.compile(r'(N\d{3,}|synthesis) [A-Z_]+')
         reported = tail if ' → ' in out.split('\n')[0] and all(state.fullmatch(t) for t in tail) else []
@@ -585,7 +659,7 @@ class RandomSequenceTests(unittest.TestCase):
         v = views[nid]
         if v.state in ('READY', 'NEEDS_REVIEW', 'IN_FLIGHT', 'BLOCKED'):
             return True
-        if v.state in ('WAITING', 'HELD'):
+        if v.state == 'WAITING':
             return any(self.can_progress(b, views, seen) for b in v.blockers)
         return False
 

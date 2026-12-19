@@ -1,7 +1,10 @@
 # Map
 
 ## Current picture
-Not started. The first agent replaces this with the provisional answer and its major uncertainty.
+Not started. The first agent replaces this with the present answer in full: the provisional answer, the arguments carrying it, and its major uncertainties, citing findings and nodes by ID.
+
+## Current references
+None yet.
 
 ## Tree
 

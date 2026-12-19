@@ -1,6 +1,18 @@
 # v0.4 design: computed state for hypotheses, evidence and knowledge
 
-Status: implemented as v0.4 in `versions/current` · Revision 3 · v0.3 is archived in `versions/v0.3`
+Status: implemented as v0.4 in `versions/current` · Revision 4 · v0.3 is archived in `versions/v0.3`
+
+## Revision 4: after a long v0.2 investigation
+
+Revision 3 was built and tested, then compared with the record of an ~850-cycle investigation run on v0.2. That record confirmed the drift computed state removes — free-text statuses, a map and nodes that disagreed, a queue naming a node that did not exist — but showed that most of the machinery built around it addressed problems the record barely contained: the tree was shallow and mostly flat. Its real gap was knowledge: findings recurred across rounds of work without being consolidated, and the map's current picture grew into an append-only history. Revision 4 keeps the engine and changes what the agent sees and records:
+
+- **Fewer states.** HELD is merged into WAITING: a finished result waiting on an unsettled premise shows as WAITING, with what it waits on. The precedence is unchanged.
+- **One kind of dispute.** Challenges are folded into conflicts. A conflict disputes one result or several, and is settled DONE with `Found wrong:` naming the results it found wrong, or `none`. An open conflict over one result contests it, and a settled one that found it right is listed as withstood. The rest of the defeat rule is unchanged.
+- **Findings.** A finding is a node with `Kind: finding`, a topic and no parent, stating one piece of knowledge and resting on the settled results that support it. `node support` adds support without changing its statement or revision; `node known` lists findings by topic with their standing and the settled results no finding rests on. The synthesis answers to the findings as well as the top-level results.
+- **A bounded map.** The work queue lists titles and caps each list; deep trees fold into counts; the tool warns when the Current picture passes 1,000 words.
+- **Shorter instructions,** with v0.2's text as the base, a section on findings, and a rule that a closed question starts a new investigation rather than a new version.
+
+The sections below give revision 3's reasoning. Where they mention challenges, verdicts or HELD, read conflicts, `Found wrong` and WAITING; the tool guide and the agent instructions describe the current behaviour.
 
 ## Why
 
