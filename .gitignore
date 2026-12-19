@@ -19,3 +19,6 @@ Thumbs.db
 
 # Lock file of the template pyproject.toml; each target repository keeps its own
 uv.lock
+
+# Papers kept for reference; not ours to redistribute
+doc/

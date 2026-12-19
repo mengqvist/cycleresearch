@@ -1,14 +1,18 @@
 # Research workflow versions
 
-**For new investigations, start with `current/`.** It holds the actively maintained workflow, v0.3. The numbered folders preserve earlier versions for projects that use them. When a new version replaces it, `current/` is copied to a numbered folder first. [Current setup guide](current/README.md)
+**For new investigations, start with `current/`.** It holds the actively maintained workflow, v0.4. The numbered folders preserve earlier versions for projects that use them. When a new version replaces it, `current/` is copied to a numbered folder first. [Current setup guide](current/README.md)
 
 Every version ships instructions for both agents: `CLAUDE.md` for Claude Code and `AGENTS.md` for Codex. The two files hold the same protocol.
 
-## v0.3 (current) — Node-based research with a generated map
+## v0.4 (current) — Computed state for hypotheses, evidence and knowledge
 
-The current workflow keeps status, revisions, and dependencies in each node's header. After each cycle, the tools use those headers to update the map and dependency graph and flag inconsistencies. The agent records a structural review every ten cycles.
+Each node records the agent's judgement — open, done, assumed, blocked or retired — and which revisions of its premises and which evidence files its result was checked against. Whether a node is ready, waiting, held, needs review or is resolved is computed from those records whenever it is needed, rather than stored and pushed from node to node, so a review that finds a result still stands releases everything built on it at once. A working hypothesis can be recorded as an assumption, and everything resting on it is shown as conditional on it. Disputes are recorded as challenges to a result, and disagreements that cannot be settled yet as conflicts, which mark the results they touch as contested until they are resolved. The synthesis tracks the results it covers and the question, and the map shows whether it is current and what its answer rests on. As in v0.3, the `node` tool writes every node file and several agents can work at once. [Project setup](current/README.md) · [Claude instructions](current/CLAUDE.md) · [Codex instructions](current/AGENTS.md) · [Tool guide](current/reasoning/tools/README.md) · [Design and references](../docs/proposal-computed-state.md)
 
-Agents write prose and the `node` tool writes every node file. Every cycle goes through it: the agent claims a node so no other agent takes the same one, and finishing it records the result, its effect on dependent findings, and the cycle count in one step. A parent can be resolved only once it declares each of its children's results as a premise, so a later change to a child flags the parent for review. A node file edited any other way is caught and has to be restored. Several agents can therefore work on one investigation at once, as sessions running side by side or as subagents sent out by one session, without being told about each other. [Project setup](current/README.md) · [Claude instructions](current/CLAUDE.md) · [Codex instructions](current/AGENTS.md)
+## v0.3 — Node-based research with a generated map
+
+This workflow kept status, revisions, and dependencies in each node's header. After each cycle, the tools use those headers to update the map and dependency graph and flag inconsistencies. The agent records a structural review every ten cycles.
+
+Agents write prose and the `node` tool writes every node file. Every cycle goes through it: the agent claims a node so no other agent takes the same one, and finishing it records the result, its effect on dependent findings, and the cycle count in one step. A parent can be resolved only once it declares each of its children's results as a premise, so a later change to a child flags the parent for review. A node file edited any other way is caught and has to be restored. Several agents can therefore work on one investigation at once, as sessions running side by side or as subagents sent out by one session, without being told about each other. [Project setup](v0.3/README.md) · [Claude instructions](v0.3/CLAUDE.md) · [Codex instructions](v0.3/AGENTS.md)
 
 ## v0.2 — Long Division for Thinking
 

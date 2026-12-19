@@ -1,287 +1,421 @@
 """Exercise the shipped commands in separate processes sharing one directory."""
 import concurrent.futures
 import json
+import os
 from pathlib import Path
+import random
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from test_tree import node, TOOL
+from test_tree import TOOL
+import tree
 
 CLI = TOOL.with_name('node')
+BODY = ('## Task and local context\nCheck one claim.\n\n## Done when\nThe claim is settled.\n\n'
+        '## Next operation\nRead the source.\n\n## Required context\nNone.\n')
+
+
+class Investigation:
+    """A scratch investigation driven through the real command line."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        (self.root / 'nodes').mkdir(parents=True, exist_ok=True)
+        (self.root / 'question.md').write_text('The root question.\n')
+        (self.root / 'map.md').write_text('# Map\n\n## Tree\n\n## Budget\n0 of 500 cycles used; last structural review: cycle 0\n')
+        self.drafts = self.root.parent / (self.root.name + '-drafts')
+        self.drafts.mkdir(exist_ok=True)
+        self.count = 0
+
+    def run(self, *args):
+        return subprocess.run([CLI, '--root', self.root, *map(str, args)], capture_output=True, text=True)
+
+    def draft(self, text):
+        self.count += 1
+        p = self.drafts / f'd{self.count}.md'
+        p.write_text(text)
+        return p
+
+    def nodes(self):
+        lint = tree.Lint()
+        return {p.stem: tree.parse_node(p, lint) for p in sorted((self.root / 'nodes').glob('N*.md'))}
+
+    def views(self, claims=True):
+        return tree.compute(self.nodes(), tree.load_claims(self.root) if claims else None, self.root)
+
+    def state(self, nid):
+        return self.views()[nid].state
+
+    def text(self, nid):
+        return (self.root / f'nodes/{nid}.md').read_text()
 
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        (self.root / 'nodes').mkdir()
-        self.put('N001', status='RESOLVED', result='Original evidence.')
-        self.put('N002', depends='N001@1')
-        self.put('N003', depends='N001@1')
-        self.put('N004', status='RESOLVED', depends='N002@1', result='Combined result.')
-        self.put('N005')
-        (self.root / 'question.md').write_text('The root question.')
-        (self.root / 'map.md').write_text('# Map\n\n## Budget\n0 of 500 cycles used; last structural review: cycle 0\n')
+        self.inv = Investigation(Path(tmp.name) / 'reasoning')
+        self.root = self.inv.root
 
-    def put(self, nid, **kwargs):
-        body = node(nid, **kwargs).replace('## Required context\nNone.', '## Required context\n[N001 result](N001.md#result)')
-        (self.root / f'nodes/{nid}.md').write_text(body)
+    def ok(self, *args):
+        p = self.inv.run(*args)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
 
-    def run_cli(self, *args, ok=True):
-        p = subprocess.run([CLI, '--root', self.root, *args], capture_output=True, text=True)
-        if ok:
-            self.assertEqual(p.returncode, 0, p.stderr)
-            return p.stdout.strip()
-        self.assertNotEqual(p.returncode, 0)
+    def refused(self, *args):
+        p = self.inv.run(*args)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertTrue(p.stderr.startswith('node: '), p.stderr)
         return p.stderr
 
+    def new(self, parent='root', *args, body=BODY, title='A question'):
+        return self.ok('new', '--title', title, '--parent', parent, '--draft', self.inv.draft(body), *args).split()[0]
+
     def claim(self, nid, *args):
-        return self.run_cli('claim', nid, '--owner', 'tester', *args)
+        return self.ok('claim', nid, '--owner', 'tester', *args)
 
-    def draft(self, name, text):
-        p = self.root / name
-        p.write_text(text)
-        return p
+    def finish(self, nid, token, result='A result.', *args):
+        return self.ok('finish', nid, '--claim', token, '--draft', self.inv.draft(result), *args)
 
-    BODY = ('## Task and local context\nCheck one claim.\n\n## Done when\nThe claim is settled.\n\n'
-            '## Next operation\nRead the source.\n\n## Required context\nNone.\n')
+    def work(self, nid, result='A result.', *args, reopen=False):
+        return self.finish(nid, self.claim(nid, *(['--reopen'] if reopen else [])), result, *args)
 
-    def new(self, *args, ok=True, body=BODY):
-        draft = self.draft('body.md', body)
-        return self.run_cli('new', '--title', 'A new question', '--draft', draft, *args, ok=ok)
+    def review(self, nid, reason='Checked; the result stands.', *args):
+        return self.ok('finish', nid, '--claim', self.claim(nid), '--review', reason, *args)
+
+    def states(self, *ids):
+        views = self.inv.views()
+        return tuple(views[i].state for i in ids)
+
+    # ------------------------------------------------------------ creating nodes
 
     def test_new_writes_the_header_and_issues_unique_ids(self):
         archive = self.root / '.handoff/history'
         archive.mkdir(parents=True)
         (archive / 'N009@1.md').write_text('# N009 — Removed node\n')
-        nid = self.new('--parent', 'N005', '--depends', 'N001@1')
-        self.assertEqual(nid, 'N010')
-        text = (self.root / 'nodes/N010.md').read_text()
-        self.assertTrue(text.startswith('# N010 — A new question\nStatus: READY\nRevision: 1\nParent: N005\nDepends on: N001@1\n'))
-        self.assertIn('N010', (self.root / 'map.md').read_text())
+        self.assertEqual(self.new(), 'N010')
+        self.assertTrue(self.inv.text('N010').startswith(
+            '# N010 — A question\nOutcome: OPEN\nRevision: 0\nParent: root\nDepends on: none\n\n## Task'))
+        draft = self.inv.draft(BODY)
 
-        draft = self.draft('body.md', self.BODY)
         def create(_):
-            return subprocess.run([CLI, '--root', self.root, 'new', '--title', 'Parallel', '--parent', 'root',
-                                   '--draft', draft], capture_output=True, text=True)
+            return self.inv.run('new', '--title', 'Parallel', '--parent', 'root', '--draft', draft)
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             results = list(pool.map(create, range(6)))
         self.assertTrue(all(r.returncode == 0 for r in results), [r.stderr for r in results])
         self.assertEqual(sorted(r.stdout.strip() for r in results), [f'N{i:03d}' for i in range(11, 17)])
 
-    def test_new_can_claim_the_node_it_creates(self):
-        nid, token = self.new('--parent', 'root', '--claim', 'claude-abc123').split()
-        self.assertEqual(nid, 'N006')
-        self.assertIn('Status: IN_FLIGHT', (self.root/'nodes/N006.md').read_text())
-        self.assertIn('N006 is claimed', self.run_cli('set', 'N006', '--status', 'RETIRED', '--reason', 'x', ok=False))
-        self.assertIn('N006@1 RESOLVED (cycle 1)', self.run_cli('finish', 'N006', '--claim', token, '--draft',
-                                                            self.draft('r.md', 'Answered.')))
-        self.assertIn('leave out --status', self.new('--parent', 'root', '--claim', 'x', '--status', 'WAITING', ok=False))
+    def test_new_refuses_bad_requests_without_using_an_id(self):
+        self.new()
+        self.assertIn('body only', self.refused('new', '--title', 'x', '--parent', 'root', '--draft', self.inv.draft('# N002 — x\n')))
+        self.assertIn('does not exist', self.refused('new', '--title', 'x', '--parent', 'N009', '--draft', self.inv.draft(BODY)))
+        self.assertIn('Done when', self.refused('new', '--title', 'x', '--parent', 'root',
+                                                '--draft', self.inv.draft('## Task and local context\nOnly this.\n')))
+        self.assertIn('no result to examine', self.refused('new', '--title', 'x', '--parent', 'root', '--challenges', 'N001',
+                                                           '--draft', self.inv.draft(BODY)))
+        self.assertIn('at least two', self.refused('new', '--title', 'x', '--parent', 'root', '--conflicts', 'N001',
+                                                   '--draft', self.inv.draft(BODY)))
+        self.assertEqual(self.new(), 'N002')
 
-    def test_new_refuses_headers_bad_parents_stale_pins_and_incomplete_bodies(self):
-        self.assertIn('body only', self.new('--parent', 'root', ok=False, body='# N006 — Mine\nStatus: READY\n'))
-        self.assertIn('does not exist', self.new('--parent', 'N999', ok=False))
-        self.assertIn('current revision is 1', self.new('--parent', 'root', '--depends', 'N001@2', ok=False))
-        self.assertIn('Done when', self.new('--parent', 'root', ok=False, body='## Task and local context\nOnly this.\n'))
-        self.assertFalse((self.root / 'nodes/N006.md').exists())
-        self.assertEqual(self.new('--parent', 'root'), 'N006')  # refused requests used no ID
+    def test_new_with_a_result_starts_at_revision_one_and_can_claim(self):
+        nid = self.new(body=BODY + '\n## Result\nA provisional answer.\n')
+        self.assertIn('Revision: 1', self.inv.text(nid))
+        nid, token = self.ok('new', '--title', 'Mine', '--parent', 'root', '--draft', self.inv.draft(BODY),
+                             '--claim', 'claude-abc').split()
+        self.assertEqual(self.inv.state(nid), 'IN_FLIGHT')
+        self.assertIn('claimed', self.refused('set', nid, '--outcome', 'RETIRED', '--reason', 'x'))
+        self.assertIn(f'{nid}@1 DONE (cycle 1)', self.finish(nid, token))
 
-    def test_new_starts_a_fresh_investigation_at_n001(self):
-        with tempfile.TemporaryDirectory() as fresh:
-            (Path(fresh) / 'map.md').write_text('# Map\n\n## Tree\n')
-            draft = self.draft('body.md', self.BODY)
-            p = subprocess.run([CLI, '--root', fresh, 'new', '--title', 'First', '--parent', 'root', '--draft', draft],
-                               capture_output=True, text=True)
-            self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertEqual(p.stdout.strip(), 'N001')
+    def test_a_fresh_investigation_starts_at_n001(self):
+        self.assertEqual(self.new(), 'N001')
 
-    def test_set_changes_unclaimed_nodes_and_records_why(self):
-        self.run_cli('set', 'N005', '--status', 'RETIRED', '--reason', 'Superseded by N003.')
-        text = (self.root / 'nodes/N005.md').read_text()
-        self.assertIn('Status: RETIRED', text)
-        self.assertIn('Status READY → RETIRED. Superseded by N003.', text)
-        self.run_cli('set', 'N003', '--parent', 'N002', '--reason', 'Same sub-question.')
-        self.assertIn('Parent: N002', (self.root / 'nodes/N003.md').read_text())
-        out = self.run_cli('set', 'N001', '--status', 'NEEDS_REVIEW', '--reason', 'The question changed.')
-        self.assertIn('check N002, N003, N004', out)  # the flag is carried downstream
-        self.assertIn('Status: NEEDS_REVIEW', (self.root / 'nodes/N004.md').read_text())
-        flagged = (self.root / 'nodes/N001.md').read_text()
-        self.assertIn('Status: NEEDS_REVIEW', flagged)
-        self.assertIn('## Next operation', flagged)  # review sections added so the flagged node stays valid
-        self.assertIn('0 of 500 cycles used', (self.root / 'map.md').read_text())  # no cycle spent
+    # ------------------------------------------------------------ decompose and integrate
 
-    def test_set_refuses_claimed_nodes_finished_rework_and_parent_loops(self):
-        self.claim('N002')
-        self.assertIn('claimed', self.run_cli('set', 'N002', '--status', 'BLOCKED', '--reason', 'x', ok=False))
-        self.run_cli('set', 'N005', '--status', 'RETIRED', '--reason', 'Not needed.')
-        self.assertIn('--reopen', self.run_cli('set', 'N005', '--status', 'READY', '--reason', 'x', ok=False))
-        self.run_cli('set', 'N003', '--parent', 'N005', '--reason', 'Group.')
-        self.assertIn('cycle', self.run_cli('set', 'N005', '--parent', 'N003', '--reason', 'Loop.', ok=False))
-        self.assertIn('Parent: root', (self.root / 'nodes/N005.md').read_text())
+    def test_parent_waits_for_what_it_needs_then_integrates_its_children(self):
+        p = self.new()
+        a, b = self.new(p), self.new(p)
+        token = self.claim(p)
+        self.finish(p, token, BODY, '--outcome', 'OPEN', '--depends', f'{a}, {b}', '--summary', 'Split into two.')
+        self.assertEqual(self.inv.state(p), 'WAITING')
+        self.work(a)
+        self.assertEqual(self.inv.state(p), 'WAITING')
+        self.assertIn('N001 READY', self.work(b))
+        self.assertIn(f'{p}@1 DONE', self.work(p, 'Both hold, so the answer is yes.'))
+        self.assertIn(f'Checked: {a}@1, {b}@1', self.inv.text(p))
+        self.assertEqual(self.states(p, a, b), ('RESOLVED',) * 3)
+        log = (self.root / 'log.md').read_text()
+        self.assertIn('1. N001@0: Split into two.', log)
+        self.assertIn('3. N003@1: A result. → N001 READY', log)
 
-    def test_related_lists_parent_children_premises_and_consumers(self):
-        self.run_cli('set', 'N003', '--parent', 'N002', '--reason', 'Group.')
-        out = self.run_cli('related', 'N002')
-        self.assertIn('Parent: root', out)
-        self.assertIn('Children:\n  N003', out)
-        self.assertIn('Premises:\n  N001', out)
-        self.assertIn('Consumers:\n  N004', out)
+    def test_a_parent_cannot_finish_on_unsettled_children(self):
+        p = self.new()
+        c = self.new(p)
+        token = self.claim(p)
+        message = self.refused('finish', p, '--claim', token, '--draft', self.inv.draft('Answer.'))
+        self.assertIn(f'child {c} is OPEN', message)
+        self.assertIn('Finish it OPEN', message)
+        self.finish(p, token, 'Provisional answer.', '--outcome', 'OPEN')  # keep the provisional result
+        self.assertEqual(self.states(p), ('READY',))
+        self.work(c)
+        self.work(p, 'Answer.')
+        self.assertEqual(self.states(p), ('RESOLVED',))
 
-    def test_outside_edits_block_changes_until_restored(self):
-        self.run_cli('related', 'N001')  # the tool's first run takes the existing nodes as its own
-        n2 = self.root/'nodes/N002.md'
-        n2.write_text(n2.read_text().replace('Status: READY', 'Status: RESOLVED') + 'Edited by hand.\n')
-        (self.root/'nodes/N004.md').unlink()
-        self.draft('nodes/N006.md', node('N006'))
-        refused = self.claim_refused('N005')
-        for line in ('N002 was changed outside', 'N004 was deleted outside', 'N006 was created outside', 'node restore'):
-            self.assertIn(line, refused)
-        self.assertIn('node restore', self.run_cli('new', '--title', 'x', '--parent', 'root', '--draft', n2, ok=False))
-        self.assertIn('ERROR N002: changed outside', subprocess.run([sys.executable, TOOL, '--root', self.root, '--check'],
-                                                                 capture_output=True, text=True).stdout)
-        p = subprocess.run([CLI, '--root', self.root, 'show', 'N001'], capture_output=True, text=True)
-        self.assertEqual(p.returncode, 0)  # reading still works, with a warning
-        self.assertIn('Warning: N002 was changed outside', p.stderr)
-        out = self.run_cli('restore')
-        self.assertIn('N006: was not created by the tool; moved to .handoff/outside/N006.1.md', out)
-        restored = n2.read_text()
-        self.assertIn('Status: READY', restored)
-        self.assertNotIn('Edited by hand.', restored)
-        self.assertIn('Edited by hand.', (self.root/'.handoff/outside/N002.1.md').read_text())
-        self.assertIn('deleted outside the node tool and has been restored', (self.root/'nodes/N004.md').read_text())
-        self.assertFalse((self.root/'nodes/N006.md').exists())
-        self.claim('N005')
-        self.assertEqual(self.new('--parent', 'root'), 'N006')  # a moved-out node's ID was never issued
+    def test_a_new_child_under_a_finished_parent_holds_it_and_says_so(self):
+        p = self.new()
+        self.work(p, 'Answer.')
+        draft = self.inv.draft(BODY)
+        out = self.inv.run('new', '--title', 'More', '--parent', p, '--draft', draft)
+        self.assertIn('put the node beside it', out.stderr)
+        self.assertIn('N002 created → N001 HELD', out.stderr)
+        self.assertEqual(self.states(p), ('HELD',))
+        self.work('N002')
+        self.assertEqual(self.states(p), ('NEEDS_REVIEW',))
+        self.assertIn('not checked', self.inv.views()[p].reasons[0])
 
-    def claim_refused(self, nid):
-        return self.run_cli('claim', nid, '--owner', 'tester', ok=False)
+    # ------------------------------------------------------------ change and early cutoff
 
-    def test_tool_keeps_the_cycle_count_when_the_map_is_overwritten(self):
-        stale = (self.root/'map.md').read_text()
-        token = self.claim('N005')
-        self.run_cli('finish', 'N005', '--claim', token, '--draft', self.draft('r.md', 'Done.'))
-        (self.root/'map.md').write_text(stale)  # an agent saves an old copy of the map
-        self.run_cli('set', 'N003', '--status', 'BLOCKED', '--reason', 'Awaiting data.')
-        self.assertIn('1 of 500 cycles used', (self.root/'map.md').read_text())
-        token = self.claim('N002')
-        self.assertIn('(cycle 2)', self.run_cli('finish', 'N002', '--claim', token, '--draft', self.draft('r.md', 'Done.')))
+    def test_revision_holds_consumers_and_a_review_releases_them(self):
+        p = self.new()
+        a = self.new(p)
+        self.work(a)
+        self.work(p, 'Integrated.')
+        x = self.new('root', '--depends', p)
+        self.work(x, 'Built on P.')
+        self.assertIn('N002@2 DONE (cycle 4) → N001 NEEDS_REVIEW, N003 HELD', self.work(a, 'Revised.', reopen=True))
+        self.assertTrue((self.root / '.handoff/history/N002@1.md').exists())
+        self.assertIn('nothing here can be done until those settle', self.refused('claim', x, '--owner', 't'))
+        self.assertIn('N001@1 reviewed (cycle 5) → N003 RESOLVED', self.review(p, 'The revision does not change it'))
+        text = self.inv.text(p)
+        self.assertIn('Revision: 1', text)
+        self.assertIn('## Review (cycle 5)\nN002 r1 → r2. The revision does not change it', text)
+        self.assertEqual(self.states(p, x), ('RESOLVED', 'RESOLVED'))
 
-    def test_finish_takes_a_body_draft_like_new(self):
-        token = self.claim('N005')
-        body = self.BODY + '\n## Result\nThe claim holds.\n'
-        self.run_cli('finish', 'N005', '--claim', token, '--draft', self.draft('body.md', body))
-        text = (self.root/'nodes/N005.md').read_text()
-        self.assertTrue(text.startswith('# N005 — A bounded question\nStatus: RESOLVED\nRevision: 1\n'))  # a first result is revision 1
-        self.assertIn('Check one claim.', text)
-        self.assertIn('The claim holds.', text)
-        token = self.claim('N002')
-        self.assertIn('start with one', self.run_cli('finish', 'N002', '--claim', token, '--draft',
-                                                     self.draft('mixed.md', 'Prose.\n\n## Result\nX.\n'), ok=False))
+    def test_review_is_refused_for_unfinished_nodes_and_on_unsettled_premises(self):
+        a = self.new()
+        token = self.claim(a)
+        self.assertIn('no finished result', self.refused('finish', a, '--claim', token, '--review', 'fine'))
+        self.ok('release', a, '--claim', token, '--reason', 'Wrong command.')
+        self.work(a)
+        x = self.new('root', '--depends', a)
+        self.work(x)
+        self.work(a, 'Not settled after all.', '--outcome', 'OPEN', reopen=True)
+        self.assertEqual(self.states(x), ('HELD',))
+        message = self.refused('finish', x, '--claim', self.claim(x, '--reopen'), '--review', 'fine')
+        self.assertIn('premise N001 is OPEN', message)
 
-    def test_process_race_takeover_and_fenced_token(self):
+    def test_editorial_and_material_finishes(self):
+        a = self.new()
+        self.work(a, 'Answer.')
+        self.work(a, 'Answer, reworded.', '--editorial', reopen=True)
+        self.assertIn('Revision: 1', self.inv.text(a))
+        self.work(a, 'Answer, reworded.', '--material', reopen=True)
+        self.assertIn('Revision: 2', self.inv.text(a))
+        self.assertIn('drops the result', self.refused('finish', a, '--claim', self.claim(a, '--reopen'),
+                                                        '--draft', self.inv.draft(BODY)))
+
+    def test_checked_means_seen(self):
+        p = self.new()
+        c = self.new(p)
+        token = self.claim(p)
+        self.work(c)  # resolved by someone else during the parent's claim
+        message = self.refused('finish', p, '--claim', token, '--draft', self.inv.draft('Answer.'))
+        self.assertIn(f'{c} changed from r0 to r1 during your claim', message)
+        self.assertIn('Snapshot refreshed: N002 r0 → r1', self.ok('refresh', p, '--claim', token))
+        self.finish(p, token, 'Answer.')
+        self.assertEqual(self.inv.state(p), 'RESOLVED')
+
+    def test_a_child_cannot_use_its_parents_result(self):
+        p = self.new()
+        self.work(p)
+        message = self.refused('new', '--title', 'Audit', '--parent', p, '--depends', p, '--draft', self.inv.draft(BODY))
+        self.assertIn('goes beside the parent', message)
+        self.new('root', '--depends', p)  # beside it is fine
+
+    def test_a_premise_declared_at_finish_is_checked_at_its_current_revision(self):
+        a = self.new()
+        self.work(a)
+        x = self.new()
+        self.finish(x, self.claim(x), 'Uses A.', '--depends', a)
+        self.assertIn('Checked: N001@1', self.inv.text(x))
+
+    def test_retired_checked_child_sends_parent_to_review_and_the_review_drops_it(self):
+        p = self.new()
+        a, b = self.new(p), self.new(p)
+        self.work(a), self.work(b), self.work(p, 'Both.')
+        out = self.ok('set', b, '--outcome', 'RETIRED', '--reason', 'Out of scope.')
+        self.assertIn('N001 NEEDS_REVIEW', out)
+        self.review(p, 'A alone carries it')
+        self.assertIn('Checked: N002@1\n', self.inv.text(p))
+        self.assertEqual(self.inv.state(p), 'RESOLVED')
+
+    # ------------------------------------------------------------ challenges
+
+    def test_upheld_challenge_defeats_until_the_result_is_revised(self):
+        h = self.new()
+        self.work(h, 'H holds.')
+        x = self.new('root', '--depends', h)
+        self.work(x)
+        self.assertIn('circular support', self.refused('new', '--title', 'c', '--parent', 'root', '--challenges', h,
+                                                       '--depends', h, '--draft', self.inv.draft(BODY)))
+        c = self.new('root', '--challenges', h)
+        token = self.claim(c)
+        self.assertIn('needs --verdict', self.refused('finish', c, '--claim', token, '--draft', self.inv.draft('H fails.')))
+        self.assertIn('N001 NEEDS_REVIEW, N002 HELD', self.finish(c, token, 'H fails on case 3.', '--verdict', 'upheld'))
+        token = self.claim(h)
+        self.assertIn('cannot overrule', self.refused('finish', h, '--claim', token, '--review', 'I disagree'))
+        self.assertIn('stays defeated', self.refused('finish', h, '--claim', token, '--draft', self.inv.draft('H holds.')))
+        self.assertIn('N001@2 DONE', self.finish(h, token, 'H holds except case 3.'))
+        self.assertEqual(self.states(h, x), ('RESOLVED', 'NEEDS_REVIEW'))
+        self.assertIn('answered by r2', (self.root / 'map.md').read_text())
+
+    def test_rejected_challenge_is_scrutiny_on_record(self):
+        h = self.new()
+        self.work(h)
+        c = self.new('root', '--challenges', h)
+        self.work(c, 'The objection fails.', '--verdict', 'REJECTED')
+        self.assertEqual(self.inv.state(h), 'RESOLVED')
+        self.assertIn('Withstood: N002', self.ok('show', h))
+
+    def test_a_challenge_to_a_challenge(self):
+        h = self.new()
+        self.work(h)
+        c = self.new('root', '--challenges', h)
+        self.work(c, 'H fails.', '--verdict', 'UPHELD')
+        d = self.new('root', '--challenges', c)
+        self.assertIn('N001 HELD, N002 NEEDS_REVIEW', self.work(d, 'The objection misreads H.', '--verdict', 'UPHELD'))
+        self.work(c, 'On reflection, H stands.', '--verdict', 'REJECTED')
+        self.assertEqual(self.states(h, c), ('RESOLVED', 'RESOLVED'))
+
+    # ------------------------------------------------------------ conflicts
+
+    def test_conflict_contests_until_settled_and_can_find_a_party_wrong(self):
+        a, b = self.new(), self.new()
+        self.work(a, 'A says 4.'), self.work(b, 'B says 5.')
+        x = self.new('root', '--depends', b)
+        self.work(x)
+        k = self.new('root', '--conflicts', f'{a}, {b}', '--outcome', 'BLOCKED',
+                     body=BODY.replace('Read the source.', 'Rerun when the new data arrives.'))
+        self.assertEqual(self.states(a, b, x, k), ('RESOLVED', 'RESOLVED', 'RESOLVED', 'BLOCKED'))
+        found = self.ok('related', x, '--foundations')
+        self.assertIn('Standing: contested by N004', found)
+        self.assertIn('N002 — A question (RESOLVED, r1) [contested by N004]', found)
+        self.assertIn('Unresolved conflicts**: N004 over N001, N002 (BLOCKED)', (self.root / 'map.md').read_text())
+        self.ok('set', k, '--outcome', 'OPEN', '--reason', 'The data arrived.')
+        token = self.claim(k)
+        self.assertIn('RECONCILED or some of its parties', self.refused('finish', k, '--claim', token, '--draft',
+                                                                         self.inv.draft('x'), '--verdict', 'N003'))
+        self.assertIn('N002 NEEDS_REVIEW, N003 HELD', self.finish(k, token, 'The new data favour A.', '--verdict', b))
+        self.assertEqual(self.inv.views()[x].contested, [])
+
+    # ------------------------------------------------------------ assumptions, evidence, synthesis
+
+    def test_assumptions_and_the_synthesis(self):
+        h = self.new()
+        self.work(h, 'Assume the sample is representative.', '--outcome', 'ASSUMED')
+        x = self.new()
+        self.assertIn('not settled', self.refused('synthesize', '--draft', self.inv.draft('Answer.')))
+        self.assertIn('PROVISIONAL', self.ok('synthesize', '--draft', self.inv.draft('Answer.'), '--provisional'))
+        self.finish(x, self.claim(x), 'Uses H.', '--depends', h)
+        self.assertIn('Synthesis: NEEDS_REVIEW (N002 is now r1; synthesis covered r0)', (self.root / 'map.md').read_text())
+        out = self.ok('synthesize', '--draft', self.inv.draft('The answer, conditional on N001.'))
+        self.assertEqual(out, 'synthesis.md written: RESOLVED; standing: conditional on N001')
+        self.assertIn('Synthesis: RESOLVED. Standing: conditional on N001.', (self.root / 'map.md').read_text())
+        (self.root / 'question.md').write_text('A sharper question.\n')
+        self.assertEqual(tree.synthesis_view(self.inv.nodes(), self.inv.views(), self.root).reasons,
+                         ['question.md has changed'])
+        self.work(x, 'Uses H, revised.', reopen=True)
+        self.assertIn('Synthesis: NEEDS_REVIEW (question.md has changed; N002 is now r2',
+                      (self.root / 'map.md').read_text())
+
+    def test_evidence_is_hashed_and_tracked(self):
+        a = self.new()
+        token = self.claim(a)
+        result = 'See [the run](../evidence/run.txt).'
+        self.assertIn('evidence/run.txt, which does not exist', self.refused('finish', a, '--claim', token,
+                                                                             '--draft', self.inv.draft(result)))
+        (self.root / 'evidence').mkdir()
+        (self.root / 'evidence/run.txt').write_text('42\n')
+        self.finish(a, token, result)
+        self.assertIn('Evidence: evidence/run.txt (', self.inv.text(a))
+        (self.root / 'evidence/run.txt').write_text('43\n')
+        self.assertEqual(self.inv.views()[a].reasons, ['evidence evidence/run.txt has changed'])
+        self.review(a, 'The rerun only changed a seed')
+        self.assertIn('evidence evidence/run.txt changed. The rerun', self.inv.text(a))
+        self.assertEqual(self.inv.state(a), 'RESOLVED')
+
+    # ------------------------------------------------------------ claims and outcomes
+
+    def test_claims_need_reopen_for_settled_or_stuck_nodes_and_never_hold_consumers(self):
+        a = self.new()
+        self.work(a)
+        x = self.new('root', '--depends', a)
+        self.work(x)
+        self.assertIn('its result stands', self.refused('claim', a, '--owner', 't'))
+        token = self.claim(a, '--reopen')
+        self.assertEqual(self.states(a, x), ('IN_FLIGHT', 'RESOLVED'))
+        self.assertIn('released', self.ok('release', a, '--claim', token, '--reason', 'Nothing to change.'))
+        self.assertIn('- N001 released by tester: Nothing to change.', (self.root / 'log.md').read_text())
+        self.assertIn('2 of 500 cycles used', (self.root / 'map.md').read_text())  # a release spends no cycle
+
+    def test_set_blocks_unblocks_retires_and_moves_but_never_reworks(self):
+        a, b = self.new(), self.new()
+        self.ok('set', a, '--outcome', 'BLOCKED', '--reason', 'Awaiting data.')
+        self.assertIn('Outcome OPEN → BLOCKED. Awaiting data.', self.inv.text(a))
+        self.ok('set', a, '--outcome', 'OPEN', '--reason', 'Data arrived.')
+        self.work(b)
+        self.assertIn('claim it with --reopen', self.refused('set', b, '--outcome', 'OPEN', '--reason', 'x'))
+        self.ok('set', b, '--parent', a, '--reason', 'Same sub-question.')
+        self.assertIn('parent cycle', self.refused('set', a, '--parent', b, '--reason', 'x'))
+        self.ok('set', b, '--outcome', 'RETIRED', '--reason', 'Superseded.')
+        self.assertIn('0 of 500 cycles used', (self.root / 'map.md').read_text().replace('1 of 500', '0 of 500'))
+
+    def test_takeover_of_an_abandoned_claim_fences_the_old_token(self):
+        a = self.new()
+
         def compete(i):
-            return subprocess.run([CLI, '--root', self.root, 'claim', 'N002', '--owner', f'agent-{i}'],
-                                  capture_output=True, text=True)
+            return self.inv.run('claim', a, '--owner', f'agent-{i}')
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             results = list(pool.map(compete, range(4)))
         winners = [r.stdout.strip() for r in results if r.returncode == 0]
         self.assertEqual(len(winners), 1)
-        generation = self.run_cli('show', 'N002').split('generation ')[1].splitlines()[0]
-        self.claim('N003')
-        new = self.claim('N002', '--reclaim', generation)
-        draft = self.draft('draft.md', 'The measurement holds.')
-        self.run_cli('finish', 'N002', '--claim', winners[0], '--draft', draft, ok=False)
-        self.run_cli('finish', 'N002', '--claim', new, '--draft', draft)
-        self.assertEqual(draft.read_text(), 'The measurement holds.')
-        self.assertIn('IN_FLIGHT', (self.root/'nodes/N003.md').read_text())
+        generation = self.ok('show', a).split('generation ')[1].splitlines()[0]
+        newer = self.claim(a, '--reclaim', generation)
+        self.refused('finish', a, '--claim', winners[0], '--draft', self.inv.draft('x'))
+        self.finish(a, newer)
 
-    def test_moving_premise_and_pinned_context(self):
-        tokens = {n: self.claim(n) for n in ('N002', 'N003')}
-        origin = self.claim('N001', '--reopen')
-        draft = self.draft('evidence.md', 'Corrected evidence.')
-        self.run_cli('finish', 'N001', '--claim', origin, '--draft', draft)
-        self.assertIn('Status: NEEDS_REVIEW', (self.root/'nodes/N004.md').read_text())
-        packet = self.run_cli('show', 'N002')
-        self.assertIn('Pinned @1; current @2', packet)
-        self.assertIn('Original evidence.', packet)
-        for n, token in tokens.items():
-            args = ('finish', n, '--claim', token, '--draft', draft)
-            self.assertIn('premises changed', self.run_cli(*args, ok=False))
-            self.assertIn('current revision is 2', self.run_cli(*args, '--reconciled', ok=False))
-            self.run_cli(*args, '--reconciled', '--depends', 'N001@2')
-        self.assertEqual(draft.read_text(), 'Corrected evidence.')
+    # ------------------------------------------------------------ robustness carried over from v0.3
 
-    def test_new_pin_manual_edit_and_editorial_revision(self):
-        token = self.claim('N005')
-        draft = self.draft('conclusion.md', 'Additional result.')
-        args = ('finish', 'N005', '--claim', token, '--draft', draft)
-        self.run_cli(*args, '--depends', 'N001@99', ok=False)
-        p = self.root/'nodes/N005.md'
-        p.write_text(p.read_text()+'\nA concurrent manual edit.\n')
-        self.assertIn('edited directly during the claim', self.run_cli(*args, ok=False))
-        check = subprocess.run([sys.executable, TOOL, '--root', self.root, '--check'], capture_output=True, text=True)
-        self.assertEqual(check.returncode, 0)  # only the claimant has to act on it
-        self.assertIn('WARN  N005: changed outside the node tool; its claimant should run node restore N005', check.stdout)
-        self.claim('N003')  # a claimant's direct edit does not block other agents
-        self.assertIn('restored; the edited file is saved at .handoff/outside/N005.1.md', self.run_cli('restore', 'N005'))
-        self.run_cli('finish', 'N005', '--claim', token, '--draft', self.root/'.handoff/outside/N005.1.md')
-        self.assertIn('A concurrent manual edit.', (self.root/'nodes/N005.md').read_text())
-        t = self.claim('N001', '--reopen')
-        self.assertIn('N001@1 ', self.run_cli('finish', 'N001', '--claim', t, '--draft', draft, '--editorial'))
-        self.assertIn('Status: READY', (self.root/'nodes/N002.md').read_text())
+    def test_outside_edits_block_changes_until_restored(self):
+        a, b = self.new(), self.new()
+        p = self.root / f'nodes/{a}.md'
+        p.write_text(p.read_text().replace('Outcome: OPEN', 'Outcome: DONE') + 'Edited by hand.\n')
+        message = self.refused('claim', b, '--owner', 't')
+        self.assertIn(f'{a} was changed outside', message)
+        self.assertIn(f'ERROR {a}: changed outside', subprocess.run([sys.executable, TOOL, '--root', self.root, '--check'],
+                                                                    capture_output=True, text=True).stdout)
+        self.assertIn(f'Warning: {a} was changed outside', self.inv.run('show', b).stderr)
+        self.ok('restore')
+        self.assertIn('Outcome: OPEN', p.read_text())
+        self.assertIn('Edited by hand.', (self.root / f'.handoff/outside/{a}.1.md').read_text())
+        self.claim(b)
 
-    def test_review_updates_pins_without_revising_result_or_adding_a_second_notice(self):
-        self.put('N002', status='RESOLVED', depends='N001@1', result='Finding survives.')
-        downstream = self.claim('N004', '--reopen')
-        upstream = self.claim('N001', '--reopen')
-        self.run_cli('finish', 'N001', '--claim', upstream, '--draft',
-                     self.draft('source.md', 'Corrected an unrelated range.'))
-        notice = self.run_cli('show', 'N004')
-        self.assertIn('Changed premise: N001@1 -> @2', notice)
-        review = self.claim('N002')
-        reason = 'Only the range in the introduction changed.'
-        args = ('finish', 'N002', '--claim', review, '--repin', reason, '--depends', 'N001@2')
-        self.assertIn('N002@1 RESOLVED (cycle 2)', self.run_cli(*args))
-        self.assertIn('N002@1 RESOLVED (cycle 2)', self.run_cli(*args))
-        self.assertIn('different submission', self.run_cli(*args[:5], 'Another reason.', *args[6:], ok=False))
-        stored = (self.root/'nodes/N002.md').read_text()
-        self.assertIn('Depends on: N001@2', stored)
-        self.assertIn('## Result\nFinding survives.\n', stored)
-        self.assertEqual(stored.count('N001@1 → @2. ' + reason), 1)
-        self.assertEqual((self.root/'log.md').read_text().count('2. N002@1:'), 1)
-        self.assertFalse((self.root/'.handoff/history/N002@1.md').exists())
-        packet = self.run_cli('show', 'N004')
-        self.assertIn('Changed premise: N001@1 -> @2', packet)
-        self.assertNotIn('Changed premise: N002', packet)
-        self.run_cli('finish', 'N004', '--claim', downstream, '--reconciled', '--editorial',
-                     '--draft', self.draft('same.md', 'Combined result.'))
+    def test_the_tool_keeps_the_cycle_count_when_the_map_is_overwritten(self):
+        stale = (self.root / 'map.md').read_text()
+        a, b = self.new(), self.new()
+        self.work(a)
+        (self.root / 'map.md').write_text(stale)
+        self.ok('set', b, '--outcome', 'BLOCKED', '--reason', 'Awaiting data.')
+        self.assertIn('1 of 500 cycles used', (self.root / 'map.md').read_text())
 
-    def test_review_guards_and_default_material_repin(self):
-        self.put('N002', status='RESOLVED', depends='N001@1', result='Prior finding.')
-        token = self.claim('N002', '--reopen')
-        args = ('finish', 'N002', '--claim', token)
-        self.assertIn('at least one changed', self.run_cli(*args, '--repin', 'Checked.', '--depends', 'N001@1', ok=False))
-        origin = self.claim('N001', '--reopen')
-        self.run_cli('finish', 'N001', '--claim', origin, '--draft', self.draft('basis.md', 'New basis.'))
-        self.assertIn('changed during claim', self.run_cli(*args, '--repin', 'Checked.', '--depends', 'N001@2', ok=False))
-        for deps, note in [('none', 'Checked.'), ('N001@2, N005@1', 'Checked.'),
-                           ('N001@9', 'Checked.'), ('N001@2', ' ')]:
-            with self.subTest(deps=deps, note=note):
-                self.run_cli(*args, '--reconciled', '--repin', note, '--depends', deps, ok=False)
-        # Same finding with a materially different basis still takes the ordinary path.
-        self.assertIn('N002@2', self.run_cli(*args, '--reconciled', '--depends', 'N001@2',
-                                             '--draft', self.draft('same.md', 'Prior finding.')))
-        self.assertTrue((self.root/'.handoff/history/N002@1.md').is_file())
-
-    def test_process_kill_recovery_retry_and_unchanged_draft(self):
-        token = self.claim('N001', '--reopen')
-        draft = self.draft('result.md', 'A corrected conclusion.')
-        args = ['finish','N001','--claim',token,'--draft',str(draft)]
-        # Instrument the real subprocess at its file replacement boundary.
+    def test_process_kill_recovery_and_retry(self):
+        a = self.new()
+        token = self.claim(a)
+        draft = self.inv.draft('A conclusion.')
+        args = ['finish', a, '--claim', token, '--draft', str(draft)]
         script = """
 import os, runpy, signal, sys
 from pathlib import Path
@@ -299,191 +433,162 @@ runpy.run_path(tool, run_name='__main__')
 """
         p = subprocess.run([sys.executable, '-c', script, str(CLI), str(self.root), *args])
         self.assertEqual(p.returncode, -signal.SIGKILL)
-        self.assertTrue((self.root/'.handoff/journal.json').exists())
-        self.assertFalse((self.root/'log.md').exists())
-        packet = self.run_cli('show', 'N002')
-        self.assertIn('Pinned @1; current @2', packet)
-        self.assertIn('Original evidence.', packet)
-        self.assertIn('A corrected conclusion.', (self.root/'nodes/N001.md').read_text())
-        self.assertIn('Status: NEEDS_REVIEW', (self.root/'nodes/N002.md').read_text())
-        self.assertIn('N001@2', self.run_cli(*args))
-        self.assertEqual((self.root/'log.md').read_text().count('1. N001@2'), 1)
-        self.assertEqual(draft.read_text(), 'A corrected conclusion.')
-        self.assertFalse((self.root/'.handoff/journal.json').exists())
-        self.assertEqual(subprocess.run([sys.executable, TOOL,'--root',self.root,'--check'],capture_output=True).returncode,0)
+        self.assertTrue((self.root / '.handoff/journal.json').exists())
+        self.ok('show', a)  # recovers the interrupted write
+        self.assertIn('A conclusion.', self.inv.text(a))
+        self.assertIn('N001@1 DONE', self.ok(*args))  # the retry reports the recorded finish
+        self.assertEqual((self.root / 'log.md').read_text().count('1. N001@1'), 1)
+        self.assertFalse((self.root / '.handoff/journal.json').exists())
 
-    def test_unfinished_draft_and_size_limit(self):
-        t = self.claim('N005')
-        p = self.root/'nodes/N005.md'
-        blob = self.draft('big.txt','OMIT_THIS'*5000)
-        draft = self.draft('partial.md',p.read_text().replace('[N001 result](N001.md#result)', f'[raw](../{blob.name})'))
-        self.run_cli('finish','N005','--claim',t,'--draft',draft,'--status','BLOCKED','--summary','Awaiting field observations.')
-        packet = self.run_cli('show','N005')
-        self.assertIn(str(blob),packet)
-        self.assertNotIn('OMIT_THIS',packet)
-        self.assertIn('Status: BLOCKED',packet)
-
-    def test_parallel_finishes_preserve_both_log_entries_and_cycle_budget(self):
-        tids = [(n, self.claim(n)) for n in ('N002', 'N003')]
-        draft = self.draft('both.md', 'Result from observations.')
-        def submit(item):
-            n, token = item
-            return self.run_cli('finish', n, '--claim', token, '--draft', draft)
+    def test_parallel_finishes_and_the_last_budget_slot(self):
+        a, b = self.new(), self.new()
+        pairs = [(a, self.claim(a)), (b, self.claim(b))]
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            messages = list(pool.map(submit, tids))
-        self.assertTrue(any('cycle 1' in message for message in messages))
-        self.assertTrue(any('cycle 2' in message for message in messages))
-        self.assertIn('2 of 500 cycles used', (self.root/'map.md').read_text())
-        log = (self.root/'log.md').read_text()
-        for n, _ in tids:
-            self.assertEqual(log.count(f'{n}@1'), 1)
-
-    def test_last_budget_slot_is_reserved_for_claimant(self):
-        p = self.root/'map.md'
-        p.write_text(p.read_text().replace('0 of 500', '499 of 500'))
-        token = self.claim('N005')
-        self.assertIn('already claimed', self.run_cli('claim', 'N002', '--owner', 'other', ok=False))
-        self.run_cli('finish', 'N005', '--claim', token, '--draft', self.draft('last.md', 'Inconclusive.'))
-        self.assertIn('500 of 500 cycles used', p.read_text())
-
-    def test_first_result_is_revision_one_and_flags_nobody(self):
-        waiting = self.new('--parent', 'root', '--depends', 'N005@1')
-        busy, busy_token = self.new('--parent', 'root', '--depends', 'N005@1', '--claim', 'tester').split()
-        token = self.claim('N005')
-        first = self.draft('first.md', 'The first finding.')
-        self.assertIn('no earlier result', self.run_cli('finish', 'N005', '--claim', token, '--draft', first,
-                                                        '--material', ok=False))
-        self.assertEqual(self.run_cli('finish', 'N005', '--claim', token, '--draft', first), 'N005@1 RESOLVED (cycle 1)')
-        self.assertIn('Revision: 1', (self.root/'nodes/N005.md').read_text())
-        self.assertFalse((self.root/'.handoff/history/N005@1.md').exists())  # no empty scaffold archived
-        self.assertIn('Status: READY', (self.root/f'nodes/{waiting}.md').read_text())  # it relied on nothing
-        self.assertIn('1. N005@1: The first finding.', (self.root/'log.md').read_text())
-        # A consumer being worked on is told, because it may have planned around the gap.
-        args = ('finish', busy, '--claim', busy_token, '--draft', self.draft('busy.md', 'Uses it.'))
-        self.assertIn('N005@1 recorded its first result', self.run_cli(*args, ok=False))
-        self.run_cli(*args, '--reconciled')
-        # Revising the result is the change consumers are protected against.
-        token = self.claim('N005', '--reopen')
-        self.assertIn('N005@2 RESOLVED', self.run_cli('finish', 'N005', '--claim', token, '--draft',
-                                                      self.draft('second.md', 'A corrected finding.')))
-        self.assertIn('The first finding.', (self.root/'.handoff/history/N005@1.md').read_text())
-        for consumer in (waiting, busy):
-            self.assertIn('Status: NEEDS_REVIEW', (self.root/f'nodes/{consumer}.md').read_text())
-
-    def test_provisional_result_is_revised_like_any_other(self):
-        token = self.claim('N005')
-        self.run_cli('finish', 'N005', '--claim', token, '--status', 'READY',
-                     '--draft', self.draft('p.md', 'Provisionally, the claim holds.'))
-        self.assertIn('Revision: 1', (self.root/'nodes/N005.md').read_text())
-        token = self.claim('N005')
-        self.assertIn('N005@2 RESOLVED', self.run_cli('finish', 'N005', '--claim', token,
-                                                      '--draft', self.draft('r.md', 'The claim fails.')))
-
-    def test_parent_resolves_only_after_integrating_its_children(self):
-        parent = self.new('--parent', 'root')
-        kept, dropped = self.new('--parent', parent), self.new('--parent', parent)
-        token = self.claim(parent)
-        summary = self.draft('integration.md', 'The kept child settles the question.')
-        resolve = ('finish', parent, '--claim', token, '--draft', summary)
-        refused = self.run_cli(*resolve, ok=False)
-        for text in (f'child {kept} is READY', f'child {dropped} is READY', 'as WAITING', 'draft retained'):
-            self.assertIn(text, refused)
-        waiting = self.draft('waiting.md', self.BODY.replace('Read the source.', 'Integrate the children.'))
-        self.run_cli('finish', parent, '--claim', token, '--draft', waiting, '--status', 'WAITING')
-        child = self.claim(kept)
-        self.run_cli('finish', kept, '--claim', child, '--draft', self.draft('k.md', 'Kept finding.'))
-        self.run_cli('set', dropped, '--status', 'RETIRED', '--reason', 'Not needed once the kept child landed.')
-        self.run_cli('set', parent, '--status', 'READY', '--reason', 'Children have landed.')
-        token = self.claim(parent)
-        resolve = ('finish', parent, '--claim', token, '--draft', summary)
-        self.assertIn(f'child {kept} is RESOLVED and not a declared premise: integrate its result and declare {kept}@1',
-                      self.run_cli(*resolve, ok=False))
-        self.assertIn(f'{parent}@1 RESOLVED', self.run_cli(*resolve, '--depends', f'{kept}@1'))  # retired child ignored
-        # A resolved parent takes no new children, by creation or by move.
-        self.assertIn(f'{parent} is RESOLVED', self.new('--parent', parent, ok=False))
-        self.assertIn(f'with {parent}@1 as a premise',
-                      self.run_cli('set', 'N005', '--parent', parent, '--reason', 'Same topic.', ok=False))
-        self.assertIn('Parent: root', (self.root/'nodes/N005.md').read_text())
-        # The declared child is now protected: revising it flags the parent.
-        child = self.claim(kept, '--reopen')
-        self.assertIn(f'check {parent}', self.run_cli('finish', kept, '--claim', child,
-                                                      '--draft', self.draft('k2.md', 'Revised finding.')))
-        self.assertIn('Status: NEEDS_REVIEW', (self.root/f'nodes/{parent}.md').read_text())
-        review = self.claim(parent)
-        self.assertIn(f'{parent}@1 RESOLVED', self.run_cli('finish', parent, '--claim', review, '--repin',
-                      'The revision leaves the integration unchanged.', '--depends', f'{kept}@2'))
-
-    def test_child_that_uses_its_parent_result_must_move_beside_it(self):
-        parent = self.new('--parent', 'root')
-        audit = self.new('--parent', parent, '--depends', f'{parent}@1')
-        token = self.claim(parent)
-        summary = self.draft('p.md', 'The parent finding.')
-        self.assertIn(f'consumer of {parent} rather than part of it: move it beside {parent} with '
-                      f'node set {audit} --parent root',
-                      self.run_cli('finish', parent, '--claim', token, '--draft', summary, ok=False))
-        self.run_cli('finish', parent, '--claim', token, '--draft', summary, '--status', 'WAITING')
-        self.run_cli('set', audit, '--parent', 'root', '--reason', 'It audits the parent result.')
-        self.run_cli('set', parent, '--status', 'READY', '--reason', 'No children left.')
-        token = self.claim(parent)
-        self.run_cli('finish', parent, '--claim', token, '--draft', summary)
-        token = self.claim(audit)
-        self.run_cli('finish', audit, '--claim', token, '--draft', self.draft('a.md', 'No gap found.'))
-
-    def resolved_parent_with_retired_child(self):
-        parent = self.new('--parent', 'root')
-        kept, dropped = self.new('--parent', parent), self.new('--parent', parent)
-        token = self.claim(kept)
-        self.run_cli('finish', kept, '--claim', token, '--draft', self.draft('k.md', 'Kept finding.'))
-        self.run_cli('set', dropped, '--status', 'RETIRED', '--reason', 'Not needed.')
-        consumer = self.new('--parent', 'root', '--depends', f'{parent}@1')
-        token = self.claim(parent)
-        self.run_cli('finish', parent, '--claim', token, '--depends', f'{kept}@1',
-                     '--draft', self.draft('p.md', 'Integrated.'))
-        return parent, kept, dropped, consumer
-
-    def test_reviving_a_retired_child_flags_the_parent_that_left_it_out(self):
-        parent, kept, dropped, consumer = self.resolved_parent_with_retired_child()
-        token = self.claim(dropped, '--reopen')
-        out = self.run_cli('finish', dropped, '--claim', token, '--draft', self.draft('d.md', 'It mattered after all.'))
-        self.assertIn(f'check {parent}, {consumer}', out)
-        for nid in (parent, consumer):
-            self.assertIn('Status: NEEDS_REVIEW', (self.root/f'nodes/{nid}.md').read_text())
-        self.assertIn(f'Child {dropped} was resolved after this result, which does not integrate it. '
-                      f'Integrate it and declare {dropped}@1', (self.root/f'nodes/{parent}.md').read_text())
-        token = self.claim(parent)
-        self.assertIn(f'{parent}@2 RESOLVED', self.run_cli('finish', parent, '--claim', token, '--depends',
-                      f'{kept}@1, {dropped}@1', '--draft', self.draft('p2.md', 'Integrated both.')))
-
-    def test_child_that_uses_its_parent_through_another_node_is_named_with_the_route(self):
-        parent = self.new('--parent', 'root')
-        beside = self.new('--parent', 'root', '--depends', f'{parent}@1')
-        child = self.new('--parent', parent, '--depends', f'{beside}@1')
-        token = self.claim(parent)
-        refused = self.run_cli('finish', parent, '--claim', token, '--draft', self.draft('p.md', 'X.'), ok=False)
-        self.assertIn(f"child {child} uses {parent}'s result ({child} → {beside} → {parent})", refused)
-
-    def test_claimed_child_points_to_its_claimant_not_to_retirement(self):
-        parent = self.new('--parent', 'root')
-        child = self.new('--parent', parent)
-        self.claim(child)
-        token = self.claim(parent)
-        refused = self.run_cli('finish', parent, '--claim', token, '--draft', self.draft('p.md', 'X.'), ok=False)
-        self.assertIn(f'child {child} is claimed: let its claimant finish it', refused)
-        self.assertNotIn('retire', refused.split(f'child {child}')[1].split(';')[0])
+            messages = list(pool.map(lambda item: self.finish(*item), pairs))
+        self.assertEqual(sorted(m.split('(cycle ')[1][0] for m in messages), ['1', '2'])
+        m = self.root / 'map.md'
+        m.write_text(m.read_text().replace('2 of 500', '499 of 500'))
+        (self.root / '.handoff/cycles.json').write_text('{"used": 499}\n')
+        c, d = self.new(), self.new()
+        token = self.claim(c)
+        self.assertIn('already claimed', self.refused('claim', d, '--owner', 'other'))
+        self.finish(c, token)
+        self.assertIn('500 of 500 cycles used', m.read_text())
 
 
-    def test_review_flag_from_further_upstream_can_be_cleared_with_current_pins(self):
-        parent, kept, _, consumer = self.resolved_parent_with_retired_child()
-        token = self.claim(consumer)
-        self.run_cli('finish', consumer, '--claim', token, '--draft', self.draft('c.md', 'Builds on the parent.'))
-        token = self.claim(kept, '--reopen')
-        self.assertIn(f'check {parent}, {consumer}', self.run_cli('finish', kept, '--claim', token,
-                      '--draft', self.draft('k2.md', 'Corrected finding.')))
-        review = self.claim(parent)
-        self.run_cli('finish', parent, '--claim', review, '--repin', 'Combined answer unchanged.', '--depends', f'{kept}@2')
-        # The parent kept its revision, so the consumer's pin never moved; its review still goes through.
-        review = self.claim(consumer)
-        self.assertIn(f'{consumer}@1 RESOLVED', self.run_cli('finish', consumer, '--claim', review, '--repin',
-                      'The parent result it uses did not change.', '--depends', f'{parent}@1'))
-        self.assertIn('Premises checked; no pinned revision changed. The parent result it uses did not change.',
-                      (self.root/f'nodes/{consumer}.md').read_text())
+class RandomSequenceTests(unittest.TestCase):
+    """Long random command sequences, checked against the design's invariants after every step."""
+
+    STEPS = int(os.environ.get('NODE_RANDOM_STEPS', '60'))
+    SEEDS = tuple(int(s) for s in os.environ.get('NODE_RANDOM_SEEDS', '1,2,3').split(','))
+
+    def test_invariants_hold_under_random_commands(self):
+        for seed in self.SEEDS:
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
+                self.walk(random.Random(seed), Investigation(Path(tmp) / 'reasoning'))
+
+    def snapshot(self, inv):
+        files = {}
+        for p in sorted(inv.root.rglob('*')):
+            if p.is_file() and 'receipts' not in p.parts:
+                files[p.relative_to(inv.root).as_posix()] = p.read_bytes()
+        return files
+
+    def walk(self, rnd, inv):
+        tokens = {}
+        for step in range(self.STEPS):
+            nodes = inv.nodes()
+            live = [k for k, n in nodes.items() if n.outcome != 'RETIRED']
+            with_result = [k for k in live if nodes[k].revision]
+            views = inv.views(claims=False)
+            by_state = lambda *states: [k for k in live if views[k].state in states]
+            action = rnd.choice(['new', 'new', 'work', 'work', 'work', 'work', 'review', 'review', 'set', 'refresh'])
+            args = None
+            if action == 'new' or not nodes:
+                args = ['new', '--title', f'Step {step}', '--parent', rnd.choice(['root', 'root', *live]),
+                        '--draft', inv.draft(BODY + (f'\n## Result\nProvisional {step}.\n' if rnd.random() < 0.2 else ''))]
+                if live and rnd.random() < 0.4:
+                    args += ['--depends', ', '.join(rnd.sample(live, min(len(live), rnd.randint(1, 2))))]
+                if with_result and rnd.random() < 0.2:
+                    args += ['--challenges', rnd.choice(with_result)]
+                elif len(with_result) > 1 and rnd.random() < 0.15:
+                    args += ['--conflicts', ', '.join(rnd.sample(with_result, 2))]
+                    if rnd.random() < 0.5:
+                        args += ['--outcome', 'BLOCKED']
+            elif action == 'set':
+                nid = rnd.choice(list(nodes))
+                args = ['set', nid, '--reason', f'Step {step}.']
+                args += (['--outcome', rnd.choice(['RETIRED', 'BLOCKED', 'OPEN', 'OPEN'])] if rnd.random() < 0.7
+                         else ['--parent', rnd.choice(['root', *nodes])])
+            elif action == 'refresh' and tokens:
+                nid = rnd.choice(list(tokens))
+                args = ['refresh', nid, '--claim', tokens[nid]]
+            else:
+                # Mostly act where the state invites it, sometimes anywhere.
+                fitting = by_state('NEEDS_REVIEW') if action == 'review' else by_state('READY', 'NEEDS_REVIEW')
+                nid = rnd.choice(fitting) if fitting and rnd.random() < 0.85 else rnd.choice(list(nodes))
+                if nid not in tokens:
+                    p = inv.run('claim', nid, '--owner', 'r', *(['--reopen'] if rnd.random() < 0.3 else []))
+                    self.assertEqual(p.stderr[:6] if p.returncode else 'node: ', 'node: ', p.stderr)
+                    if p.returncode:
+                        continue
+                    tokens[nid] = p.stdout.strip()
+                elif rnd.random() < 0.7:
+                    inv.run('refresh', nid, '--claim', tokens[nid])
+                n = nodes[nid]
+                if action == 'review':
+                    args = ['finish', nid, '--claim', tokens[nid], '--review', f'Step {step} checked it.']
+                else:
+                    same = n.sections.get('result') if n.revision and rnd.random() < 0.3 else None
+                    outcome = rnd.choice(['DONE', 'DONE', 'DONE', 'ASSUMED', 'OPEN'])
+                    args = ['finish', nid, '--claim', tokens[nid], '--draft', inv.draft(same or f'Result at step {step}.'),
+                            '--outcome', outcome]
+                    if n.kind == 'challenge' and outcome == 'DONE':
+                        args += ['--verdict', rnd.choice(['UPHELD', 'REJECTED'])]
+                    elif n.kind == 'conflict' and outcome == 'DONE':
+                        args += ['--verdict', rnd.choice(['RECONCILED', *n.conflicts])]
+                    if rnd.random() < 0.2 and live:
+                        args += ['--depends', rnd.choice(live)]
+            before_files = self.snapshot(inv)
+            before = inv.views(claims=False)
+            p = inv.run(*args)
+            if p.returncode:
+                self.assertTrue(p.stderr.startswith('node: '), f'{args}\n{p.stderr}')
+                self.assertEqual(self.snapshot(inv), before_files, f'a refused command changed files: {args}')
+                if 'absent or has been replaced' in p.stderr and args[0] in ('finish', 'refresh'):
+                    tokens.pop(args[1], None)
+                elif args[0] == 'finish' and rnd.random() < 0.5:
+                    inv.run('release', args[1], '--claim', tokens.pop(args[1]), '--reason', 'Gave up.')
+                continue
+            if args[0] == 'finish':
+                tokens.pop(args[1], None)
+            self.check_invariants(inv, before, args, p.stderr if args[0] == 'new' else p.stdout)
+
+    def check_invariants(self, inv, before, args, out):
+        nodes = inv.nodes()
+        views = tree.compute(nodes, None, inv.root)
+        where = f'after {args[:2]}'
+        lint = tree.Lint()
+        tree.check(nodes, lint, None, tree.load_claims(inv.root))
+        self.assertEqual(lint.errors, 0, f'{where}: {lint.items}')
+        tree.link(nodes)
+        for k, v in views.items():
+            n = nodes[k]
+            if v.state == 'RESOLVED' and n.outcome in tree.SETTLING:
+                # Settled means every premise is settled and checked at its current revision.
+                for p in tree.premises(n, nodes):
+                    self.assertTrue(views[p].settled, f'{where}: {k} RESOLVED on unsettled {p}')
+                    self.assertEqual(n.checked.get(p), nodes[p].revision, f'{where}: {k} RESOLVED on stale {p}')
+            if v.state in ('WAITING', 'HELD'):
+                self.assertTrue(self.can_progress(k, views, set()), f'{where}: {k} is {v.state} with no way forward')
+        if args[0] == 'finish' and args[3] == '--review':
+            for k, v in views.items():
+                if k != args[1] and k in before and before[k].state == 'RESOLVED':
+                    self.assertEqual(v.state, 'RESOLVED', f'{where}: a review made {k} worse')
+        # A command reports the state changes it caused at the end of its first line: '... → N004 HELD, N005 READY'.
+        tail = out.split('\n')[0].rsplit(' → ', 1)[-1].split(', ')
+        state = re.compile(r'(N\d{3,}|synthesis) [A-Z_]+')
+        reported = tail if ' → ' in out.split('\n')[0] and all(state.fullmatch(t) for t in tail) else []
+        acted = args[1] if args[0] != 'new' else None
+        actual = [f'{k} {v.state}' for k, v in sorted(views.items())
+                  if k in before and k != acted and before[k].state != v.state]
+        self.assertEqual(sorted(r for r in reported if not r.startswith('synthesis')), sorted(actual), where)
+        # State is a function of the stored records: regenerating the map changes nothing.
+        text = (inv.root / 'map.md').read_text()
+        subprocess.run([sys.executable, TOOL, '--root', inv.root], capture_output=True, check=True)
+        self.assertEqual((inv.root / 'map.md').read_text(), text, where)
+
+    def can_progress(self, nid, views, seen):
+        if nid in seen:
+            return False
+        seen.add(nid)
+        v = views[nid]
+        if v.state in ('READY', 'NEEDS_REVIEW', 'IN_FLIGHT', 'BLOCKED'):
+            return True
+        if v.state in ('WAITING', 'HELD'):
+            return any(self.can_progress(b, views, seen) for b in v.blockers)
+        return False
+
+
+if __name__ == '__main__':
+    unittest.main()
