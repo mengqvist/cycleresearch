@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Create, read, claim, finish, re-status and restore investigation nodes.
+
+The only writer of node files. Agents supply prose; this tool writes headers.
+"""
+import argparse
+import json
+import os
+import signal
+import re
+import secrets
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import tree
+from handoff_store import checksum, commit, digest, recover
+
+STATE = '.handoff/claims.json'
+ISSUED = '.handoff/ids.json'
+OUTSIDE = '.handoff/outside'
+NEW_STATUSES = ('READY', 'WAITING', 'BLOCKED')
+SET_STATUSES = ('READY', 'WAITING', 'BLOCKED', 'NEEDS_REVIEW', 'RETIRED')
+BUDGET = re.compile(r'^(\d+)( of (\d+) cycles used; last structural review: cycle \d+)\s*$', re.M)
+OUTSIDE_HELP = ("Every change to a node goes through this tool. Run 'node restore' to undo these edits; "
+                "it saves each edited file under .handoff/outside/ so its text can be reused as a draft.")
+
+
+def headers(text, **changes):
+    """Replace only the header. Preserve the authored Markdown body."""
+    head, sep, body = text.partition('\n## ')
+    for key, value in changes.items():
+        line = re.compile(r'^' + re.escape(key) + r':[^\n]*\n?', re.M)
+        if value is None:
+            head = line.sub('', head)
+        elif line.search(head):
+            head = line.sub(lambda _: f'{key}: {value}\n', head)
+        else:
+            head = head.rstrip() + f'\n{key}: {value}\n'
+    return head.rstrip() + '\n' + sep + body
+
+
+def review_handoff(text, node):
+    # A previously completed minimal node can legitimately lack working sections.
+    defaults = {'done when': ('Done when', 'The affected premises have been checked and the finding reconciled.'),
+                'next operation': ('Next operation', 'Compare the pinned premise results with their current revisions. Record which changes affect this finding.'),
+                'required context': ('Required context', '\n'.join(f'- [{d} Result]({d}.md#result)' for d, _ in node.depends) or 'None.')}
+    for key, (title, value) in defaults.items():
+        if key not in node.sections:
+            text = text.rstrip() + f'\n\n## {title}\n{value}\n'
+    return text
+
+
+def checked(nodes, lint, cycle):
+    tree.check(nodes, lint, cycle)
+    errors = [f'{nid}: {message}' for level, nid, message in lint.items if level == 'ERROR']
+    if errors:
+        raise ValueError('\n'.join(errors))
+
+
+def load_nodes(root, writes, lint):
+    names = {p.name for p in (root / 'nodes').glob('N*.md')}
+    for k, v in writes.items():
+        if k.startswith('nodes/'):
+            (names.add if v is not None else names.discard)(Path(k).name)
+    return {Path(name).stem: tree.parse_text(Path(name).stem, writes[f'nodes/{name}'], lint)
+            if f'nodes/{name}' in writes else tree.parse_node(root / 'nodes' / name, lint)
+            for name in sorted(names)}
+
+
+def start_tracking(root):
+    """Take the current node files as the tool's own on its first run in an investigation."""
+    written = root / tree.WRITTEN
+    if not written.is_dir():
+        commit(root, {f'{tree.WRITTEN}/{p.name}': p.read_text() for p in (root / 'nodes').glob('N*.md')})
+        written.mkdir(parents=True, exist_ok=True)
+
+
+def publish(root, writes, claims, map_text, cycle, check=True):
+    lint = tree.Lint()
+    nodes = load_nodes(root, writes, lint)
+    if check:
+        checked(nodes, lint, cycle)
+    for path in [k for k in writes if k.startswith('nodes/')]:
+        # The tool's copy of each node it writes: anything else in nodes/ was edited outside it.
+        writes[f'{tree.WRITTEN}/{Path(path).name}'] = writes[path]
+    if cycle is not None:
+        writes[tree.CYCLES] = json.dumps({'used': cycle}) + '\n'
+        if budget := BUDGET.search(map_text):
+            map_text = map_text[:budget.start(1)] + str(cycle) + map_text[budget.end(1):]
+    writes[STATE] = json.dumps(claims, indent=2) + '\n'
+    writes['map.md'] = tree.updated_map_text(map_text, tree.render_block(nodes, lint, cycle))
+    writes['graph.md'] = tree.render_mermaid(nodes)
+    commit(root, writes)
+
+
+def issue_id(root):
+    """Pick an ID no node, archived revision or earlier issue has used. Caller holds the lock."""
+    used = [int(p.stem[1:]) for p in (root / 'nodes').glob('N*.md') if tree.ID_RE.fullmatch(p.stem)]
+    used += [int(m[1]) for p in (root / '.handoff/history').glob('N*@*.md')
+             if (m := re.fullmatch(r'N(\d{3,})@\d+\.md', p.name))]
+    state = root / ISSUED
+    last = json.loads(state.read_text())['last'] if state.exists() else 0
+    issued = max([last, *used]) + 1
+    return f'N{issued:03d}', {ISSUED: json.dumps({'last': issued}) + '\n'}
+
+
+def open_parent(parent, nodes):
+    """Refuse a RESOLVED parent: its result is settled and cannot integrate a new child."""
+    target = nodes.get(parent)
+    if target and target.status == 'RESOLVED':
+        raise ValueError(f'{parent} is RESOLVED, so its result cannot integrate a new child. '
+                         f'To check or extend its finding, put the node beside it (--parent {target.parent}) '
+                         f'with {parent}@{target.revision} as a premise; to rework {parent} itself, '
+                         f'claim it with --reopen first')
+
+
+def new(root, a, nodes, claims):
+    """Create a node from a body draft. The tool writes the title line and header."""
+    title = ' '.join(a.title.split())
+    if not title:
+        raise ValueError('--title must not be empty')
+    body = a.draft.read_text().strip()
+    if not body.startswith('## '):
+        raise ValueError('the draft holds the node body only; start it with "## Task and local context"')
+    open_parent(a.parent, nodes)
+    nid, writes = issue_id(root)
+    text = (f'# {nid} — {title}\nStatus: {a.status}\nRevision: 1\nParent: {a.parent}\n'
+            f'Depends on: {a.depends or "none"}\n\n{body}\n')
+    for d, pin in tree.parse_text(nid, text, tree.Lint()).depends:
+        target = nodes.get(d)
+        if not target or pin != target.revision:
+            raise ValueError(f'{d}@{pin}: current revision is {target.revision if target else "missing"}; pin the current revision')
+    map_text = (root / 'map.md').read_text()
+    used = tree.current_cycle(root / 'map.md')
+    token = None
+    if a.claim:
+        # Create and claim under one lock, so no other session can take the node in between.
+        if a.status != 'READY':
+            raise ValueError('--claim creates a READY node and claims it; leave out --status')
+        budget = BUDGET.search(map_text)
+        if not budget:
+            raise ValueError("missing map budget line: a plain line 'N of B cycles used; last structural review: cycle R'")
+        if (used or 0) + len(claims) >= int(budget[3]):
+            raise ValueError('remaining investigation cycles are exhausted or already claimed')
+        text, token = take(claims, tree.parse_text(nid, text, tree.Lint()), text, a.claim, used or 0)
+    writes[f'nodes/{nid}.md'] = text
+    publish(root, writes, claims, map_text, used)
+    print(f'{nid} {token}' if token else nid)
+
+
+def set_node(root, a, n, source, nodes, claims):
+    """Change the status or parent of an unclaimed node, recording why in its body."""
+    if n.id in claims or n.status == 'IN_FLIGHT':
+        raise ValueError(f'{n.id} is claimed; only its claimant changes it, through finish')
+    reason = ' '.join(a.reason.split())
+    if not reason:
+        raise ValueError('--reason must not be empty')
+    changes, notes = {}, []
+    if a.status and a.status != n.status:
+        if n.status in tree.FINISHED and a.status not in {'NEEDS_REVIEW', 'RETIRED'}:
+            raise ValueError(f'{n.id} is {n.status}; flag it NEEDS_REVIEW or RETIRED, or claim it with --reopen to rework it')
+        changes['Status'] = a.status
+        notes.append(f'status {n.status} → {a.status}')
+    if a.parent and a.parent != n.parent:
+        open_parent(a.parent, nodes)
+        changes['Parent'] = a.parent
+        notes.append(f'parent {n.parent} → {a.parent}')
+    if not changes:
+        raise ValueError('nothing to change: give a different --status or --parent')
+    text = source
+    if n.status in tree.FINISHED and changes.get('Status', n.status) not in tree.FINISHED:
+        text = review_handoff(text, n)
+    cycle = tree.current_cycle(root / 'map.md')
+    note = '; '.join(notes)
+    note = note[0].upper() + note[1:]
+    text = headers(text, **changes).rstrip() + f'\n\n## Change note (cycle {cycle or 0})\n{note}. {reason}\n'
+    writes = {f'nodes/{n.id}.md': text}
+    flagged = []
+    if changes.get('Status') == 'NEEDS_REVIEW':
+        # Carry the flag downstream, as a material finish does.
+        for dependent in consumers(nodes, n.id):
+            if dependent in claims:
+                claims[dependent]['changes'].append(f'{n.id} flagged NEEDS_REVIEW')
+            elif nodes[dependent].status in {'RETIRED', 'NEEDS_REVIEW'}:
+                continue
+            else:
+                path = f'nodes/{dependent}.md'
+                writes[path] = headers(review_handoff((root / path).read_text(), nodes[dependent]), Status='NEEDS_REVIEW')
+            flagged.append(dependent)
+    publish(root, writes, claims, (root / 'map.md').read_text(), cycle)
+    print(f'{n.id}: {note}' + (f'; check {", ".join(flagged)}' if flagged else ''))
+
+
+def restore(root, a, claims):
+    """Undo edits made to node files outside the tool, keeping each edited file under .handoff/outside/."""
+    found = dict(tree.outside_edits(root))
+    targets = a.ids or [nid for nid in found if nid not in claims]
+    if not targets:
+        print('Nothing to restore: every unclaimed node matches what the tool last wrote.')
+        return
+    cycle = tree.current_cycle(root / 'map.md')
+    writes, report = {}, []
+    for nid in targets:
+        if nid not in found:
+            raise ValueError(f'{nid} matches what the tool last wrote; nothing to restore')
+        node_path, ours = root / f'nodes/{nid}.md', root / f'{tree.WRITTEN}/{nid}.md'
+        saved = None
+        if node_path.exists():
+            k = 1
+            while (root / f'{OUTSIDE}/{nid}.{k}.md').exists():
+                k += 1
+            saved = f'{OUTSIDE}/{nid}.{k}.md'
+            writes[saved] = node_path.read_text()
+        if not ours.exists():
+            writes[f'nodes/{nid}.md'] = None
+            report.append(f'{nid}: was not created by the tool; moved to {saved}. Recreate it with node new, using its body as the draft.')
+            continue
+        what = f'an edit made outside the node tool was undone; the edited file is saved at {saved}' if saved \
+            else 'the file was deleted outside the node tool and has been restored'
+        text = ours.read_text().rstrip() + f'\n\n## Change note (cycle {cycle or 0})\n{what[0].upper()}{what[1:]}.\n'
+        writes[f'nodes/{nid}.md'] = text
+        if nid in claims:
+            claims[nid]['fingerprint'] = digest(text.encode())
+        report.append(f'{nid}: restored' + (f'; the edited file is saved at {saved}' if saved else ''))
+    publish(root, writes, claims, (root / 'map.md').read_text(), cycle, check=False)
+    print('\n'.join(report))
+
+
+def related(n, nodes):
+    """Print the node's neighbours: the way to move up and down the tree."""
+    def label(nid):
+        t = nodes.get(nid)
+        return f'{nid} — {t.title} ({t.status}, r{t.revision})' if t else f'{nid} (missing)'
+
+    def listing(name, lines):
+        print(f'{name}:' + ('' if lines else ' none'))
+        for line in lines:
+            print(f'  {line}')
+
+    print(label(n.id))
+    print('Parent: ' + ('root' if n.parent == 'root' else label(n.parent)))
+    listing('Children', [label(k) for k in sorted(nodes) if nodes[k].parent == n.id])
+    premises = []
+    for d, pin in n.depends:
+        t = nodes.get(d)
+        stale = f'; pinned @{pin}, now r{t.revision}' if t and pin is not None and pin != t.revision else ''
+        premises.append(f'{label(d)} used @{pin}{stale}')
+    listing('Premises', premises)
+    listing('Consumers', [f'{label(k)} uses @{dict(nodes[k].depends)[n.id]}'
+                          for k in sorted(nodes) if any(d == n.id for d, _ in nodes[k].depends)])
+
+
+def show(root, n, claims, source):
+    for file in ('question.md', 'map.md'):
+        print(f'\n# {file}\n\n{(root / file).read_text()}')
+    print(source)
+    if n.id in claims:
+        c = claims[n.id]
+        print(f"Claim owner {c['owner']}, since {c['since']}, generation {c['generation']}")
+        for issue in c.get('changes', []):
+            print(f'Changed premise: {issue}')
+    if n.premise_issues:
+        print('\n' + '\n'.join(n.premise_issues))
+    pins = dict(n.depends)
+    for ref in dict.fromkeys(re.findall(r'\[[^\]]*\]\(([^)]+)\)', n.sections.get('required context', ''))):
+        filename, _, anchor = ref.partition('#')
+        path = (root / 'nodes' / filename).resolve()
+        print(f'\n--- {ref} ---')
+        if not path.is_relative_to(root) or not path.is_file():
+            print('Consult referenced location.'); continue
+        if path in (root/'map.md', root/'question.md'):
+            print('Included above.'); continue
+        if anchor == 'result' and path.parent == root / 'nodes':
+            target = tree.parse_node(path, tree.Lint())
+            pin = pins.get(target.id) or target.revision
+            if pin != target.revision:
+                archive = root / f'.handoff/history/{target.id}@{pin}.md'
+                print(f'Pinned @{pin}; current @{target.revision}.')
+                if not archive.exists():
+                    print('Pinned result unavailable in archive. Reconcile before use.'); continue
+                target = tree.parse_text(target.id, archive.read_text(), tree.Lint())
+            print(f'{target.id}@{pin} ({target.status})\n{target.sections.get("result", "")}')
+        elif not anchor and path.suffix in {'.md', '.txt', '.py', '.csv', '.json'} and path.stat().st_size <= 16384:
+            print(path.read_text(errors='replace'))
+        else:
+            print(path)
+
+
+def claim(root, a, n, source, claims, map_text, used, limit):
+    existing = claims.get(n.id)
+    if existing:
+        if a.reclaim != existing['generation']:
+            raise ValueError(f"claimed by {existing['owner']} since {existing['since']}; "
+                             f"generation {existing['generation']}")
+    elif a.reclaim:
+        raise ValueError('claim generation no longer exists')
+    elif n.status not in {'READY', 'NEEDS_REVIEW'} and not a.reopen:
+        raise ValueError(f'{n.id} is {n.status}; inspect it before using --reopen')
+    if n.status == 'IN_FLIGHT' and not existing:
+        raise ValueError('legacy lease without an owner record; reconcile the lease before claiming')
+    if not existing and used + len(claims) >= limit:
+        raise ValueError('remaining investigation cycles are exhausted or already claimed')
+    working = review_handoff(source, n) if n.status in tree.FINISHED else source
+    working, token = take(claims, n, working, a.owner, used, existing)
+    publish(root, {f'nodes/{n.id}.md': working}, claims, map_text, used)
+    print(token)
+
+
+def take(claims, n, text, owner, used, existing=None):
+    """Record a claim on node n. Returns the claimed node text and the claim token."""
+    token = secrets.token_hex(16)
+    working = headers(text, Status='IN_FLIGHT', Lease=f'cycle {max(1, used)}')
+    claims[n.id] = dict(owner=owner, since=datetime.now(timezone.utc).isoformat(),
+                        generation=secrets.token_hex(6), key=digest(token.encode()),
+                        original=existing['original'] if existing else n.status,
+                        fingerprint=digest(working.encode()), pins=n.depends,
+                        changes=existing['changes'] if existing else [])
+    return working, token
+
+
+def consumers(nodes, source):
+    found = set()
+    todo = [source]
+    while todo:
+        changed = todo.pop()
+        for n in nodes.values():
+            if n.id not in found and any(d == changed for d, _ in n.depends):
+                found.add(n.id)
+                todo.append(n.id)
+    return sorted(found)
+
+
+def finish(root, a, n, source, nodes, claims, map_text, used, limit):
+    key = digest(a.claim.encode())
+    receipt = f'.handoff/receipts/{key}.json'
+    reviewing = a.repin is not None
+    if reviewing:
+        reason = ' '.join(a.repin.split())
+        if not reason or not a.depends or a.material or a.editorial:
+            raise ValueError('--repin requires a review reason and --depends; use a draft for material or editorial changes')
+        # Keep authored content intact. A tagged payload also distinguishes the
+        # receipt from an ordinary draft with the same text as the review reason.
+        draft = source
+        submission = {'repin': reason}
+    else:
+        submission = draft = a.draft.read_text()
+    signature = digest(json.dumps([n.id, submission, a.status, a.depends, a.summary,
+                                   a.material, a.editorial, a.reconciled]).encode())
+    if (root / receipt).exists():
+        saved = json.loads((root / receipt).read_text())
+        if saved['signature'] != signature:
+            raise ValueError('claim already finished with a different submission')
+        print(saved['message']); return
+    c = claims.get(n.id)
+    if not c or c['key'] != key:
+        raise ValueError('claim is absent or has been replaced; draft retained')
+    if checksum(root / f'nodes/{n.id}.md') != c['fingerprint']:
+        raise ValueError(f'{n.id} was edited directly during the claim; run node restore {n.id}, '
+                         'which saves the edited file under .handoff/outside/, and finish with it as the draft')
+    if c['changes'] and not a.reconciled:
+        raise ValueError('premises changed during claim: ' + ', '.join(c['changes']) +
+                         '; inspect changes and submit with --reconciled')
+    used += 1
+    if used > limit:
+        raise ValueError('investigation cycle budget exhausted')
+    lint = tree.Lint()
+    full = re.match(r'^#\s+N\d{3,}\b', draft) is not None
+    if full:
+        proposed = tree.parse_text(n.id, draft, tree.Lint())
+        if proposed.parent != n.parent or proposed.revision != n.revision:
+            raise ValueError('draft parent or base revision differs from claimed node')
+        candidate = draft
+    elif draft.lstrip().startswith('## '):
+        # A body draft, as for node new: the tool keeps the title and header.
+        candidate = source.partition('\n## ')[0].rstrip() + '\n\n' + draft.strip() + '\n'
+    else:
+        # A Result-only submission is Markdown prose.
+        if re.search(r'^## ', draft, re.M):
+            raise ValueError('a draft with section headings must start with one: give the body from '
+                             '"## Task and local context" down, or the Result text alone')
+        lines = source.splitlines(keepends=True)
+        start = end = len(lines)
+        fence = None
+        for i, line in enumerate(lines):
+            m = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+            if fence:
+                if m and m[1][0] == fence[0] and len(m[1]) >= len(fence) and not m[2].strip():
+                    fence = None
+            elif m:
+                fence = m[1]
+            elif line.startswith('## '):
+                if start != len(lines):
+                    end = i; break
+                if line.strip().strip('#').strip().casefold() == 'result':
+                    start = i
+        candidate = ''.join(lines[:start]).rstrip() + '\n\n## Result\n' + draft.strip() + '\n\n' + ''.join(lines[end:])
+    deps = {'Depends on': a.depends} if a.depends is not None else {}
+    candidate = headers(candidate, **deps, Status=a.status, Lease=None,
+                        Cycles=', '.join(map(str, [*n.cycles, used])))
+    proposed = tree.parse_text(n.id, candidate, lint)
+    nodes[n.id] = proposed
+    relying_on_premises = reviewing or a.status == 'RESOLVED'
+    if reviewing:
+        before, after = dict(n.depends), dict(proposed.depends)
+        if not tree.has_content(n.sections.get('result', '')):
+            raise ValueError('--repin requires an existing result to review')
+        if before.keys() != after.keys() or None in before.values():
+            raise ValueError('--repin must retain the same previously pinned premises; use a draft to change the evidential basis')
+        changes = [f'{d}@{old} → @{after[d]}' for d, old in before.items() if after[d] != old]
+        if not changes and c['original'] != 'NEEDS_REVIEW':
+            raise ValueError('--repin requires at least one changed revision pin')
+        # A node flagged because something further upstream changed can have
+        # current pins; its review still records that the premises were checked.
+        review_note = (', '.join(changes) or 'Premises checked; no pinned revision changed') + '. ' + reason
+        candidate = candidate.rstrip() + f'\n\n## Premise review (cycle {used})\n{review_note}\n'
+    for d, pin in proposed.depends:
+        target = nodes.get(d)
+        if not target or pin != target.revision:
+            raise ValueError(f'{d}@{pin}: current revision is {target.revision if target else "missing"}; reconcile the draft pins')
+        if relying_on_premises and not tree.has_content(target.sections.get('result', '')):
+            raise ValueError(f'{d}@{pin} has no recorded result to use as a premise')
+    for invalid, message in tree.premise_problems(proposed, nodes):
+        if invalid and relying_on_premises:
+            raise ValueError(message)
+    # Claiming a node temporarily changes its workflow status. Preserve the
+    # meaning of NEEDS_REVIEW while a reviewer is working on it.
+    for d, other in claims.items():
+        if d != n.id and (other['original'] == 'NEEDS_REVIEW' or other['changes']) and n.id in consumers(nodes, d) and relying_on_premises:
+            raise ValueError(f'{d} is being reconciled; finish that review first')
+    if lint.errors:
+        raise ValueError('\n'.join(msg for level, _, msg in lint.items if level == 'ERROR'))
+    if a.status == 'RESOLVED':
+        # A RESOLVED parent accounts for every child: finished, and declared as a premise.
+        unintegrated = [problem for _, problem in tree.integration_problems(proposed, nodes)]
+        if unintegrated:
+            raise ValueError(f'{n.id} cannot be RESOLVED until its result integrates its children; '
+                             + '; '.join(unintegrated) + '. --depends gives the full premise list. '
+                             f'Until then, finish {n.id} as WAITING; draft retained')
+    old_result = n.sections.get('result', '')
+    # A revision is a version of the result. Recording the first one keeps the
+    # node at its current revision: no consumer can have relied on an empty result.
+    first = not tree.has_content(old_result)
+    if first and a.material:
+        raise ValueError(f'{n.id} has no earlier result to revise; leave out --material')
+    changed = proposed.sections.get('result', '') != old_result
+    material = not first and (a.material or (proposed.depends != n.depends and not reviewing) or (changed and not a.editorial))
+    rev = n.revision + int(material)
+    writes = {f'nodes/{n.id}.md': headers(candidate, Revision=rev)}
+    reviews = []
+    if first and tree.has_content(proposed.sections.get('result', '')):
+        # A consumer being worked on now may have planned around the missing result.
+        for dependent, other in claims.items():
+            if dependent != n.id and n.id in dict(other['pins']):
+                other['changes'].append(f'{n.id}@{rev} recorded its first result')
+    if material:
+        archive = f'.handoff/history/{n.id}@{n.revision}.md'
+        if (root / archive).exists():
+            raise ValueError(f'archive already exists for {n.id}@{n.revision}; inspect revision history')
+        writes[archive] = headers(source, Status=c['original'], Lease=None)
+        for dependent in consumers(nodes, n.id):
+            target = nodes[dependent]
+            if dependent in claims:
+                if dependent != n.id:
+                    claims[dependent]['changes'].append(f'{n.id}@{n.revision} -> @{rev}')
+            elif target.status not in {'RETIRED', 'NEEDS_REVIEW'}:
+                path = f'nodes/{dependent}.md'
+                writes[path] = headers(review_handoff((root / path).read_text(), target), Status='NEEDS_REVIEW')
+            reviews.append(dependent)
+    parent = nodes.get(proposed.parent)
+    if (a.status == 'RESOLVED' and parent and parent.status == 'RESOLVED' and n.id not in dict(parent.depends)
+            and not tree.premise_route(proposed, parent.id, nodes)):
+        # A child resolved under a parent that never integrated it, such as a revived
+        # retired child: the parent's result no longer accounts for its children.
+        for dependent in [parent.id, *consumers(nodes, parent.id)]:
+            if dependent in reviews or dependent == n.id:
+                continue
+            if dependent in claims:
+                claims[dependent]['changes'].append(f'{parent.id} has a newly resolved child {n.id}')
+            elif nodes[dependent].status not in {'RETIRED', 'NEEDS_REVIEW'}:
+                path = f'nodes/{dependent}.md'
+                text = headers(review_handoff((root / path).read_text(), nodes[dependent]), Status='NEEDS_REVIEW')
+                if dependent == parent.id:  # its pins are all current, so say why
+                    text = text.rstrip() + (f'\n\n## Change note (cycle {used})\nStatus RESOLVED → NEEDS_REVIEW. '
+                                            f'Child {n.id} was resolved after this result, which does not integrate it. '
+                                            f'Integrate it and declare {n.id}@{rev}, or retire {n.id}.\n')
+                writes[path] = text
+            reviews.append(dependent)
+    default_summary = review_note if reviewing else proposed.sections.get('result' if a.status == 'RESOLVED' else 'next operation')
+    summary = ' '.join((a.summary or default_summary or a.status).split()[:40])
+    message = f'{n.id}@{rev} {a.status} (cycle {used})'
+    if reviews:
+        message += '; check ' + ', '.join(reviews)
+    log = root / 'log.md'
+    writes['log.md'] = (log.read_text() if log.exists() else '# Cycle log\n').rstrip() + f'\n\n{used}. {n.id}@{rev}: {summary}\n'
+    record = dict(signature=signature, message=message)
+    if reviewing:
+        record['review'] = dict(previous_pins=n.depends, checked_pins=proposed.depends, reason=reason)
+    writes[receipt] = json.dumps(record) + '\n'
+    del claims[n.id]
+    publish(root, writes, claims, map_text, used)
+    print(message)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
+    sub = p.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('new', help='create a node from a body draft and print its ID')
+    s.add_argument('--title', required=True)
+    s.add_argument('--parent', required=True, metavar='NODE_OR_ROOT')
+    s.add_argument('--draft', type=Path, required=True, help='Markdown body starting with "## Task and local context"')
+    s.add_argument('--depends', help='premises with current pins, e.g. N002@3, N003@1')
+    s.add_argument('--status', choices=NEW_STATUSES, default='READY')
+    s.add_argument('--claim', metavar='OWNER', help='also claim the new node; prints the ID and the claim token')
+    s = sub.add_parser('restore', help='undo edits made to node files outside this tool')
+    s.add_argument('ids', nargs='*', metavar='NODE', help='default: every unclaimed node edited outside the tool')
+    for cmd in ('show', 'related', 'claim', 'finish', 'set'):
+        s = sub.add_parser(cmd)
+        s.add_argument('id', metavar='NODE')
+        if cmd == 'claim':
+            s.add_argument('--owner', required=True)
+            s.add_argument('--reclaim', metavar='GENERATION', help='replace this specific abandoned claim')
+            s.add_argument('--reopen', action='store_true', help='explicitly revisit an inactive node')
+        if cmd == 'finish':
+            s.add_argument('--claim', required=True)
+            submission = s.add_mutually_exclusive_group(required=True)
+            submission.add_argument('--draft', type=Path, help='the node body from "## Task and local context" down, or the Result text alone')
+            submission.add_argument('--repin', metavar='REASON', help='record why updated pins leave the existing result, assumptions and evidence valid; supply the checked pins with --depends')
+            s.add_argument('--status', choices=sorted(tree.STATUSES - {'IN_FLIGHT'}), default='RESOLVED')
+            s.add_argument('--depends', help='explicit replacement list, e.g. N002@3, N003@1')
+            s.add_argument('--summary', help='short cycle log entry')
+            group = s.add_mutually_exclusive_group()
+            group.add_argument('--editorial', action='store_true', help='only wording changed')
+            group.add_argument('--material', action='store_true', help='basis or assumptions changed')
+            s.add_argument('--reconciled', action='store_true', help='acknowledge reviewed changes during claim')
+        if cmd == 'set':
+            s.add_argument('--status', choices=SET_STATUSES)
+            s.add_argument('--parent', metavar='NODE_OR_ROOT')
+            s.add_argument('--reason', required=True, help='why; recorded in the node')
+    a = p.parse_args()
+    if os.name != "posix":
+        p.error("managed handoffs require a shared local POSIX filesystem")
+    root = a.root.resolve()
+    with tree.workspace_lock(root):
+        recover(root)
+        start_tracking(root)
+        claims = json.loads((root / STATE).read_text()) if (root / STATE).exists() else {}
+        if a.cmd == 'restore':
+            restore(root, a, claims)
+            return
+        outside = [f'{nid} was {message}.' for nid, message in tree.outside_edits(root) if nid not in claims]
+        if outside and a.cmd not in ('show', 'related'):
+            raise ValueError('\n'.join(outside) + '\n' + OUTSIDE_HELP)
+        if outside:
+            print('Warning: ' + ' '.join(outside) + ' ' + OUTSIDE_HELP + '\n', file=sys.stderr)
+        lint = tree.Lint()
+        nodes = load_nodes(root, {}, lint)
+        if a.cmd == 'new':
+            new(root, a, nodes, claims)
+            return
+        if not tree.ID_RE.fullmatch(a.id):
+            raise ValueError('expected node id such as N014')
+        if a.id not in nodes:
+            raise ValueError(f'unknown node {a.id}')
+        n = nodes[a.id]
+        source = (root / f'nodes/{n.id}.md').read_text()
+        if a.cmd in ('show', 'related'):
+            tree.check(nodes, lint, tree.current_cycle(root / 'map.md'))
+            show(root, n, claims, source) if a.cmd == 'show' else related(n, nodes)
+        elif a.cmd == 'set':
+            set_node(root, a, n, source, nodes, claims)
+        else:
+            map_text = (root / 'map.md').read_text()
+            budget = BUDGET.search(map_text)
+            if not budget:
+                raise ValueError("missing map budget line: a plain line 'N of B cycles used; last structural review: cycle R'")
+            used, limit = tree.current_cycle(root / 'map.md'), int(budget[3])
+            if a.cmd == 'claim':
+                claim(root, a, n, source, claims, map_text, used, limit)
+            else:
+                finish(root, a, n, source, nodes, claims, map_text, used, limit)
+
+
+if __name__ == '__main__':
+    try:
+        if hasattr(signal, "SIGPIPE"):
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(f'node: {exc}')
